@@ -1,0 +1,51 @@
+# DSP ShieldPlanner（戴森球计划 · 护盾规划器）
+
+游戏内 mod：读取星球真实数据 → 球面覆盖求解（护盾最省数量/避开建筑）→
+**一键批量放置（代拍）** 或 **生成全球蓝图粘贴** → 读 `globeFillRatio` 实测验证。
+
+## 功能与按键（全部 Ctrl+Shift 组合）
+
+| 按键 | 功能 |
+|---|---|
+| `Ctrl+Shift+F9` | 只计算计划（日志输出新增盾数与覆盖%） |
+| `Ctrl+Shift+F10` | **代拍**：计算并直接放置（绝对坐标，无需对齐；建筑/已有护盾自动避让；放置后自动读官方覆盖% 验证） |
+| `Ctrl+Shift+F11` | 生成**全球粘贴蓝图**（预览确认 + 游戏原生补地基；仅建议全新铺设时用） |
+| `Ctrl+Shift+F12` | 实测诊断（护盾数/充能阶段/覆盖%/反推 α） |
+
+## 使用分工（重要）
+
+- **补洞**（星球已有护盾）：用 **F10 代拍**。蓝图（多 area）布局相对光标展开、经度相位跟随光标，**机制上无法与已有护盾精确对齐**；F10 是绝对坐标，无此问题。
+- **全新铺设**：F11 蓝图。粘贴姿势：**光标放赤道附近 + 保持 0° 旋转（不按 R）**，否则游戏报"蓝图子区域被分割"（社区全球蓝图同样受此限制）。
+- 地基：蓝图模式由游戏粘贴时原生补（提示后 Shift+F）；F10 暂不铺地基（TODO）。
+
+## 核心参数
+
+- 满盾覆盖角 `α=38.05°`（物理场高度 60.8m + 星球半径几何推导，400m 星球），20 盾 100% 覆盖；防降落半透明档 α=52°，7 盾。
+- 求解器：Sloane 种子（20 盾=社区校准布局纬圈 {0, ±20.9, ±58.9}）→ 种子修复 → 松弛 → 活跃候选池贪心 → 删除测试 → 独立网格复验。纯 C# 零依赖（自实现 SVec3，禁 System.Numerics），后台线程异步求解。
+- 禁点：全部建筑（含传送带/电线杆，3×3 不压线）+ 已有护盾（防重复）+ 可选矿脉；候选格点用游戏真实格网（`aux.mainGrid.SnapTo`）。
+
+## 构建与部署
+
+```bash
+dotnet build src/DSP.ShieldPlanner/DSP.ShieldPlanner.csproj -c Release
+bash scripts/build-deploy.sh    # 编译 + 部署 r2modman Default profile（需先关游戏）
+```
+
+## 测试
+
+```bash
+dotnet run --project tests/SolverTest -c Release   # 12 场景：覆盖/补洞/性能（10万禁点 <1s）/映射自洽
+```
+
+## 目录
+
+- `src/DSP.ShieldPlanner.Solver/` — 纯算法库（netstandard2.0 零依赖）：球面覆盖求解、3D 分桶索引
+- `src/DSP.ShieldPlanner/` — mod 本体：快照扫描、放置、蓝图生成、诊断
+- `tests/SolverTest/` — 求解器场景回归
+- `docs/decompiled/` — 游戏反编译参考（BlueprintUtils/BlueprintData/BuildTool_BlueprintPaste 等）
+- `tools/prototype/` — Python 原型：球面覆盖、蓝图二进制解析（`parse_bp.py`）、校准脚本
+- `docs/TODO.md` — 蓝图机制分析结论 + 后续计划
+
+## 版本历史
+
+- **v0.3.x**：端到端打通。蓝图结构破解（7-area 纬度分层 + 坐标校准）、α=38.05 定标、禁点分桶优化（10万禁点 <1s）、补洞分工决策（补洞→F10 / 全新→F11）。

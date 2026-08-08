@@ -1,0 +1,26 @@
+锚点格链 (offy): {0: -77.0, 1: -75.0, 2: -50.0, 3: 0.0, 4: 161.0, 5: 211.0, 6: 236.0}
+
+最佳 g 投票: [(np.float64(-30.4), 9), (np.float64(-51.3), 8), (np.float64(28.5), 4)] g = 0.38 票数 = 9
+主 area 锚点纬度 φ_prim = -30.40°
+
+每个盾的映射纬度（对照理论纬圈）:
+  area=1(w=574) off=(171,0) → lat=-58.90° lon_frac=  107.2°
+  area=1(w=574) off=(471,0) → lat=-58.90° lon_frac=  295.4°
+  area=1(w=574) off=(21,0) → lat=-58.90° lon_frac=   13.2°
+  area=1(w=574) off=(321,0) → lat=-58.90° lon_frac=  201.3°
+  area=3(w=956) off=(660,25) → lat=-20.90° lon_frac=  248.5°
+  area=3(w=956) off=(910,25) → lat=-20.90° lon_frac=  342.7°
+  area=3(w=956) off=(160,25) → lat=-20.90° lon_frac=   60.3°
+  area=3(w=956) off=(410,25) → lat=-20.90° lon_frac=  154.4°
+  area=3(w=956) off=(285,80) → lat=+0.00° lon_frac=  107.3°
+  area=3(w=956) off=(785,80) → lat=+0.00° lon_frac=  295.6°
+  area=3(w=956) off=(35,80) → lat=+0.00° lon_frac=   13.2°
+  area=3(w=956) off=(535,80) → lat=+0.00° lon_frac=  201.5°
+  area=3(w=956) off=(910,135) → lat=+20.90° lon_frac=  342.7°
+  area=3(w=956) off=(160,135) → lat=+20.90° lon_frac=   60.3°
+  area=3(w=956) off=(410,135) → lat=+20.90° lon_frac=  154.4°
+  area=3(w=956) off=(660,135) → lat=+20.90° lon_frac=  248.5°
+  area=5(w=574) off=(21,24) → lat=+58.90° lon_frac=   13.2°
+  area=5(w=574) off=(471,24) → lat=+58.90° lon_frac=  295.4°
+  area=5(w=574) off=(171,24) → lat=+58.90° lon_frac=  107.2°
+  area=5(w=574) off=(321,24) → lat=+58.90° lon_frac=  201.3°
