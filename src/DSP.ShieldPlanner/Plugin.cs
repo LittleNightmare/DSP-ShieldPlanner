@@ -5,6 +5,7 @@ using BepInEx.Logging;
 using DSP.ShieldPlanner.GameData;
 using DSP.ShieldPlanner.Placement;
 using DSP.ShieldPlanner.Solver;
+using DSP.ShieldPlanner.UI;
 using UnityEngine;
 
 namespace DSP.ShieldPlanner;
@@ -14,47 +15,121 @@ public class Plugin : BaseUnityPlugin
 {
     internal static ManualLogSource Log = null!;
 
+    /// <summary>插件单例（面板按钮/内部方法取实例用）。</summary>
+    public static Plugin Instance = null!;
+
+    // —— 求解任务状态（UI 阶段状态机：Idle ↔ Computing，见 docs/TODO.md 边界安全定案）——
     private Task<List<SVec3>>? _task;
     private PlanetData? _taskPlanet;
     private bool _taskPlace;
     private bool _taskAsBlueprint;
     private List<SVec3>? _taskExisting;   // 已有护盾（对齐参考，蓝图模式用）
     private bool _taskReform;             // 蓝图自带地基开关
+    private PlanSnapshot? _taskSnap;      // 快照副本（落地前对比建造变化用）
+    private bool _pausedLogged;           // 暂停延迟落地只提示一次
+
+    // F11 结果缓存：求解完成时玩家正处建造/粘贴模式 → 退出后自动打开粘贴
+    private List<SVec3>? _pendingBlueprint;
+    private PlanetData? _pendingPlanet;
+    private List<SVec3>? _pendingExisting;
+    private bool _pendingReform;
+
+    private float _verifyAt = -1f;        // F10 自动验证计时（AutoVerify）
+    private float _configSaveAt;          // 配置定时落盘（面板拖动时不高频写盘）
+
     private double _lastFill = -1.0;   // 上次 F12 的覆盖%（差值反推用）
     private int _lastCount = -1;       // 上次 F12 的护盾数
 
     private void Awake()
     {
         Log = Logger;
-        Log.LogInfo($"[{PluginInfo.PLUGIN_NAME}] 加载成功 v{PluginInfo.PLUGIN_VERSION}");
+        Instance = this;
+        PluginConfig.Init(Config);
+        Config.SaveOnConfigSet = false;   // 面板滑块拖动不逐帧写盘，改为定时 Save
+        Log.LogInfo($"[{PluginInfo.PLUGIN_NAME}] 加载成功 v{PluginInfo.PLUGIN_VERSION}（Ctrl+Shift+F8 打开设置面板）");
+    }
+
+    private void OnDestroy()
+    {
+        _task = null;              // 后台任务结果直接丢弃，不落地（防关游戏残留 NRE）
+        _pendingBlueprint = null;
+        _verifyAt = -1f;
+        ShieldPlannerUI.OnModDestroy();
+        Log.LogInfo("[ShieldPlanner] mod 卸载：未完成的结果已丢弃");
     }
 
     private void Update()
     {
-        // 后台任务完成 → 主线程落地
+        // 配置定时落盘（SaveOnConfigSet=false 时手动保存）
+        if (Time.time >= _configSaveAt)
+        {
+            _configSaveAt = Time.time + 2f;
+            Config.Save();
+        }
+
+        // —— 后台任务分支（求解中：全部触发键禁用）——
         if (_task != null)
         {
             if (_task.IsCompleted)
             {
-                try
+                // 暂停（Esc）时延迟落地，恢复后再执行
+                if (GameMain.isPaused)
                 {
-                    var dirs = _task.Result;
-                    if (_taskPlanet != null && dirs != null)
+                    if (!_pausedLogged)
                     {
-                        if (_taskAsBlueprint)
-                            OpenPasteBlueprint(_taskPlanet, dirs, _taskExisting, _taskReform);
-                        else
-                            ShieldPlannerRunner.Finalize(_taskPlanet, dirs, _taskPlace);
+                        _pausedLogged = true;
+                        Log.LogInfo("[ShieldPlanner] 游戏暂停中，求解结果等待恢复后落地");
                     }
+                    return;
                 }
-                catch (System.Exception e)
-                {
-                    Log.LogError($"[ShieldPlanner] 求解失败: {e.Message}\n{e.StackTrace}");
-                }
-                _task = null;
-                _taskPlanet = null;
+                _pausedLogged = false;
+                LandResult();
             }
-            return;   // 计算中不响应新按键
+            else
+            {
+                // 求解中：F12 等触发键被禁用（本分支拦截），提示一声
+                if (Input.GetKeyDown(KeyCode.F12))
+                    Log.LogInfo("[ShieldPlanner] 求解中，F12 诊断暂不可用（完成后即可）");
+                ShieldPlannerUI.SetBusy(true);
+            }
+            return;
+        }
+
+        // Idle：F11 结果缓存 → 玩家退出建造/粘贴模式后自动打开粘贴
+        if (_pendingBlueprint != null)
+        {
+            if (!PlayerInBuildMode())
+            {
+                var dirs = _pendingBlueprint;
+                var planet = _pendingPlanet;
+                if (planet == null)
+                {
+                    _pendingBlueprint = null;   // 目标星球已失效（切存档等），丢弃
+                    return;
+                }
+                var existing = _pendingExisting;
+                var reform = _pendingReform;
+                _pendingBlueprint = null;
+                OpenPasteBlueprint(planet, dirs, existing, reform);
+            }
+            else
+            {
+                ShieldPlannerUI.SetBusy(true);   // 等待期间保持按钮禁用（避免重复触发）
+                return;
+            }
+        }
+        ShieldPlannerUI.SetBusy(false);
+
+        // F10 代拍自动验证（放置后延迟读官方覆盖%）
+        if (_verifyAt > 0f && Time.realtimeSinceStartup >= _verifyAt)
+        {
+            _verifyAt = -1f;
+            var atf = ShieldInfo.GetATField();
+            double fill = ShieldInfo.GetGlobeFillRatio(atf);
+            long e = atf?.energy ?? 0;
+            Log.LogInfo($"[ShieldPlanner] 自动验证：官方覆盖% {fill * 100:F2}%，能量 {e / 1e9:F2}GJ " +
+                        $"(充能未满则偏低，等充满后 Ctrl+Shift+F12 复核)");
+            ShieldPlannerUI.ShowBanner($"代拍验证：覆盖 {fill * 100:F2}%", 6f);
         }
 
         if (GameMain.localPlanet == null) return;
@@ -64,26 +139,18 @@ public class Plugin : BaseUnityPlugin
         bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         if (!ctrl || !shift) return;
 
+        if (Input.GetKeyDown(KeyCode.F8))
+        {
+            ShieldPlannerUI.Toggle();
+            return;
+        }
+
         if (Input.GetKeyDown(KeyCode.F9) || Input.GetKeyDown(KeyCode.F10) || Input.GetKeyDown(KeyCode.F11))
         {
             bool place = Input.GetKeyDown(KeyCode.F10);
             bool asBlueprint = Input.GetKeyDown(KeyCode.F11);
-            var planet = GameMain.localPlanet;
-            Log.LogInfo($"[ShieldPlanner] Ctrl+Shift+{(place ? "F10" : asBlueprint ? "F11" : "F9")}: " +
-                        $"{(place ? "计算并放置" : asBlueprint ? "计算并生成粘贴蓝图" : "计算计划")}…");
-
-            // 主线程快照（Unity API 只能在主线程访问）
-            var opt = new PlannerOptions();
-            var snap = ShieldPlannerRunner.Snapshot(opt);
-            if (snap == null) return;
-
-            _taskPlanet = planet;
-            _taskPlace = place;
-            _taskAsBlueprint = asBlueprint;
-            _taskExisting = new List<SVec3>(snap.InitialShields);
-            _taskReform = opt.BlueprintReform;
-            _task = Task.Run(() => ShieldPlannerRunner.Compute(snap));
-            Log.LogInfo("[ShieldPlanner] 后台计算中…（游戏不卡，完成后自动落地）");
+            TryTrigger(place, asBlueprint);
+            return;
         }
 
         // Ctrl+Shift+F12：读取官方覆盖% + 反推 α（真实数据，非猜测）
@@ -143,6 +210,130 @@ public class Plugin : BaseUnityPlugin
         }
     }
 
+    /// <summary>触发一次求解（F9/F10/F11 或面板按钮共用）。边界防护统一在此。</summary>
+    internal static void TryTrigger(bool place, bool asBlueprint)
+    {
+        var planet = GameMain.localPlanet;
+        if (planet == null)
+        {
+            Log.LogWarning("[ShieldPlanner] 需在星球上触发（星系视图/太空不可用）");
+            ShieldPlannerUI.ShowBanner("ShieldPlanner：需在星球上触发", 5f);
+            return;
+        }
+        if (planet.type == EPlanetType.Gas)
+        {
+            Log.LogWarning("[ShieldPlanner] 气态星无法放置护盾");
+            ShieldPlannerUI.ShowBanner("ShieldPlanner：气态星无法放置护盾", 5f);
+            return;
+        }
+        Log.LogInfo($"[ShieldPlanner] Ctrl+Shift+{(place ? "F10" : asBlueprint ? "F11" : "F9")}: " +
+                    $"{(place ? "计算并放置" : asBlueprint ? "计算并生成粘贴蓝图" : "计算计划")}…");
+
+        // 主线程快照（Unity API 只能在主线程访问）
+        var opt = new PlannerOptions
+        {
+            FullShield = PluginConfig.FullShield.Value,
+            AlphaDeg = PluginConfig.AlphaAuto.Value ? (double?)null : PluginConfig.AlphaDeg.Value,
+            MinBuildSize = PluginConfig.MinBuildSize.Value,
+            BlockVeins = PluginConfig.BlockVeins.Value,
+            VeinInflateDeg = PluginConfig.VeinInflateDeg.Value,
+            GridDeg = PluginConfig.GridDeg.Value,
+            BlockInflateDeg = PluginConfig.BlockInflateDeg.Value,
+            BlueprintReform = PluginConfig.BlueprintReform.Value,
+        };
+        var snap = ShieldPlannerRunner.Snapshot(opt);
+        if (snap == null) return;
+
+        var inst = Instance;
+        inst._taskPlanet = planet;
+        inst._taskPlace = place;
+        inst._taskAsBlueprint = asBlueprint;
+        inst._taskExisting = new List<SVec3>(snap.InitialShields);
+        inst._taskReform = opt.BlueprintReform;
+        inst._taskSnap = snap;
+        inst._task = Task.Run(() => ShieldPlannerRunner.Compute(snap));
+        ShieldPlannerUI.SetBusy(true);
+        ShieldPlannerUI.ShowBanner("ShieldPlanner 求解中…（完成自动落地）", 5f);
+        Log.LogInfo("[ShieldPlanner] 后台计算中…（游戏不卡，完成后自动落地；求解中触发键已禁用）");
+    }
+
+    /// <summary>主线程落地：边界检查（场景一致性/建造变化/粘贴模式缓存）+ 放置或打开蓝图。</summary>
+    private void LandResult()
+    {
+        var task = _task!;
+        var planet = _taskPlanet!;
+        var place = _taskPlace;
+        var asBlueprint = _taskAsBlueprint;
+        var existing = _taskExisting;
+        var reform = _taskReform;
+        var snap = _taskSnap;
+
+        try
+        {
+            var dirs = task.Result;
+
+            // 边界：求解期间离开星球/切存档/重进 → 结果丢弃
+            if (GameMain.localPlanet != planet)
+            {
+                Log.LogWarning("[ShieldPlanner] 求解结果已丢弃：已离开目标星球（或切换存档）");
+                ShieldPlannerUI.ShowBanner("求解结果已丢弃：已离开目标星球", 6f);
+                return;
+            }
+
+            // 边界：计算期间玩家手动建造 → 结果基于旧快照，提示（AddPrebuildData 失败计数兜底）
+            if (snap != null && planet.factory != null)
+            {
+                var f = planet.factory;
+                if (f.entityCursor != snap.EntityCursor || f.prebuildCursor != snap.PrebuildCursor)
+                    Log.LogWarning($"[ShieldPlanner] 求解期间星球建造有变化（实体 {snap.EntityCursor}→{f.entityCursor}），" +
+                                   "结果基于旧快照；冲突点会被自动跳过（AddPrebuildData 失败计数见落地日志）");
+            }
+
+            if (asBlueprint)
+            {
+                // 边界：玩家正处建造/粘贴模式 → 不强制插入，退出后自动打开
+                if (PlayerInBuildMode())
+                {
+                    _pendingBlueprint = dirs;
+                    _pendingPlanet = planet;
+                    _pendingExisting = existing;
+                    _pendingReform = reform;
+                    Log.LogInfo("[ShieldPlanner] 玩家正处建造/粘贴模式：蓝图已就绪，退出模式后自动打开粘贴预览");
+                    ShieldPlannerUI.ShowBanner("蓝图已就绪：退出建造/粘贴模式后自动打开", 8f);
+                }
+                else
+                {
+                    OpenPasteBlueprint(planet, dirs, existing, reform);
+                }
+            }
+            else
+            {
+                ShieldPlannerRunner.Finalize(planet, dirs, place);
+                // F10 代拍自动验证（延迟读官方覆盖%，充能完成前偏低）
+                if (place && PluginConfig.AutoVerify.Value)
+                    _verifyAt = Time.realtimeSinceStartup + 10f;
+            }
+        }
+        catch (System.Exception e)
+        {
+            Log.LogError($"[ShieldPlanner] 求解失败: {e.Message}\n{e.StackTrace}");
+        }
+        finally
+        {
+            _task = null;
+            _taskPlanet = null;
+            _taskSnap = null;
+            ShieldPlannerUI.SetBusy(false);
+        }
+    }
+
+    /// <summary>玩家是否处于建造/粘贴/拆除等工具模式（activeTool 非空闲）。</summary>
+    private static bool PlayerInBuildMode()
+    {
+        var act = GameMain.mainPlayer?.controller?.actionBuild;
+        return act != null && act.activeTool != null && act.activeTool != act.noneTool;
+    }
+
     /// <summary>用求解结果生成区域蓝图并打开粘贴模式（游戏原生处理地基/材料/检测）。
     /// 已有护盾编入蓝图作为对齐参考（重叠被游戏跳过），玩家用预览重合对齐光标/旋转。</summary>
     private static void OpenPasteBlueprint(PlanetData planet, List<SVec3> dirs, List<SVec3>? existing, bool withReform)
@@ -166,11 +357,17 @@ public class Plugin : BaseUnityPlugin
         // 多 area 蓝图锚点=光标，布局相对光标展开（经度相位跟随光标，无法绝对定位）；
         // 旋转（R）或光标高纬会触发"蓝图子区域被分割"。社区全球蓝图须在赤道附近粘贴。
         if (nRef > 0)
+        {
             Log.LogInfo("[ShieldPlanner] 注意：已有护盾的【补洞】请用 Ctrl+Shift+F10 代拍（绝对坐标，蓝图经度相位跟随光标无法对齐）。" +
                         "F11 蓝图仅用于全新铺设（无已有盾）：光标放赤道附近 + 保持 0° 旋转，否则提示\"子区域被分割\"。");
+            ShieldPlannerUI.ShowBanner("已有护盾补洞请用 F10 代拍；F11 仅全新铺设", 8f);
+        }
         else
+        {
             Log.LogInfo("[ShieldPlanner] 注意：全球蓝图粘贴——【光标放赤道（0° 纬线）附近】+【保持 0° 旋转（不按 R）】，" +
                         "否则提示\"蓝图子区域被分割\"。蓝图布局相对光标展开，经度位置由光标决定（覆盖全球无影响）。");
+            ShieldPlannerUI.ShowBanner("全球蓝图粘贴：光标放赤道附近 + 保持 0° 旋转（不按 R）", 10f);
+        }
     }
 }
 

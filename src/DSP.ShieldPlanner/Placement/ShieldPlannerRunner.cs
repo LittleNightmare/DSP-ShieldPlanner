@@ -49,6 +49,10 @@ public sealed class PlanSnapshot
     public int ExistingShieldCount;
     public double GlobeFillRatio;
     public double? EstimatedAlpha;
+
+    // 求解期间建造变化检测（落地前对比）
+    public int EntityCursor;
+    public int PrebuildCursor;
 }
 
 /// <summary>
@@ -103,6 +107,8 @@ public static class ShieldPlannerRunner
             ExistingShieldCount = existing.Count,
             GlobeFillRatio = fill,
             EstimatedAlpha = estAlpha,
+            EntityCursor = factory.entityCursor,
+            PrebuildCursor = factory.prebuildCursor,
         };
         var b = new SVec3[blocked.Count];
         for (int i = 0; i < blocked.Count; i++)
