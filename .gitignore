@@ -432,6 +432,7 @@ FodyWeavers.xsd
 assemblies/
 reference/
 .omo/
+dist/
 tools/prototype/.venv/
 tools/prototype/__pycache__/
 tools/prototype/*.html

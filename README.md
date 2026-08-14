@@ -48,9 +48,14 @@ dotnet run --project tests/SolverTest -c Release   # 12 场景：覆盖/补洞/�
 ## 发布（Thunderstore）
 
 根目录已含 Thunderstore 打包件：`manifest.json`（依赖 `xiaoye97-BepInEx`）+ `icon.png`
-（256×256 占位图标，可替换）。上传时用 Thunderstore CLI（`tcli`）或网页端，包名
-`DSPShieldPlanner`，版本号与 `PluginInfo.PLUGIN_VERSION` 保持一致（当前 0.5.0）。
-代码以 MIT 许可开源（`LICENSE`）。
+（256×256 占位图标，可替换）。一键组装可上传包：
+
+```bash
+bash scripts/build-thunderstore.sh   # 编译 + 组装 dist/DSPShieldPlanner-<版本>.zip
+```
+
+包名 `DSPShieldPlanner`，版本号单一来源于 `manifest.json`，与 `PluginInfo.PLUGIN_VERSION`
+保持一致（当前 0.5.0）。上传用 Thunderstore CLI（`tcli`）或网页端；代码以 MIT 许可开源（`LICENSE`）。
 
 ## 目录
 
