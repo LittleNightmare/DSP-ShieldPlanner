@@ -45,6 +45,13 @@ bash scripts/build-deploy.sh    # 编译 + 部署 r2modman Default profile（需
 dotnet run --project tests/SolverTest -c Release   # 12 场景：覆盖/补洞/性能（10万禁点 <1s）/映射自洽
 ```
 
+## 发布（Thunderstore）
+
+根目录已含 Thunderstore 打包件：`manifest.json`（依赖 `xiaoye97-BepInEx`）+ `icon.png`
+（256×256 占位图标，可替换）。上传时用 Thunderstore CLI（`tcli`）或网页端，包名
+`DSPShieldPlanner`，版本号与 `PluginInfo.PLUGIN_VERSION` 保持一致（当前 0.5.0）。
+代码以 MIT 许可开源（`LICENSE`）。
+
 ## 目录
 
 - `src/DSP.ShieldPlanner.Solver/` — 纯算法库（netstandard2.0 零依赖）：球面覆盖求解、3D 分桶索引
