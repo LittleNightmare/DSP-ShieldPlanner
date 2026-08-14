@@ -45,9 +45,6 @@ public sealed class PlanSnapshot
     public double BlockInflateDeg;
 
     // 诊断信息
-    public int BuildingBlockCount;
-    public int VeinBlockCount;
-    public int ExistingShieldCount;
     public double GlobeFillRatio;
     public double? EstimatedAlpha;
 
@@ -80,18 +77,18 @@ public static class ShieldPlannerRunner
         double gridDeg = System.Math.Max(0.5, System.Math.Min(2.0, opt.GridDeg));
         int minBuildSize = System.Math.Max(1, System.Math.Min(10, opt.MinBuildSize));
 
-        // 禁点：建筑（排除已有护盾）+ 可选矿脉
-        var blocked = new List<Vector3>(FactoryScanner.ScanBuildings(factory, minBuildSize,
-            new HashSet<int> { ShieldProtoId }));
-        if (opt.BlockVeins)
-        {
-            foreach (var v in FactoryScanner.ScanVeins(factory))
-                blocked.Add(v);
-        }
-
-        // 已有护盾 → 初始覆盖源（只补缺口）+ 位置并入禁点（不能重复放置）
+        // 禁点：建筑（排除已有护盾）+ 可选矿脉 + 已有护盾（位置并入，防止重复放置）
+        var buildings = FactoryScanner.ScanBuildings(factory, minBuildSize, new HashSet<int> { ShieldProtoId });
+        var veins = opt.BlockVeins ? FactoryScanner.ScanVeins(factory) : new List<Vector3>();
         var existing = FactoryScanner.ScanExistingShields(factory, ShieldProtoId);
+        var blocked = new List<Vector3>(buildings.Count + veins.Count + existing.Count);
+        blocked.AddRange(buildings);
+        blocked.AddRange(veins);
         blocked.AddRange(existing);
+
+        // 禁点明细（三类口径互斥：建筑≠已有盾≠矿脉，避免"建筑数"与"已有盾数"混在一起）
+        Plugin.Log.LogInfo($"[ShieldPlanner] 禁点合计 {blocked.Count} 个：建筑 {buildings.Count}（不含盾）" +
+                           $" + 矿脉 {veins.Count} + 已有盾 {existing.Count}");
 
         // 诊断：真实覆盖数据（⚠️ 口径：填充度=充能进度，防御覆盖度=真实覆盖——必须分开打，
         // 用户曾把"填充度 99.24%"误读为"覆盖 99.24%"）
@@ -99,8 +96,7 @@ public static class ShieldPlannerRunner
         double fill = ShieldInfo.GetGlobeFillRatio(atf);
         double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(atf);
         double? estAlpha = ShieldInfo.EstimateAlpha(atf);
-        Plugin.Log.LogInfo($"[ShieldPlanner] 诊断：已有护盾 {existing.Count} 个，全球填充度 {fill * 100:F2}%（充能）" +
-                           $"，防御覆盖度 {cov * 100:F2}%" +
+        Plugin.Log.LogInfo($"[ShieldPlanner] 诊断：全球填充度 {fill * 100:F2}%（充能），防御覆盖度 {cov * 100:F2}%" +
                            $"（反推单塔 α ≈ {(estAlpha.HasValue ? estAlpha.Value.ToString("F2") : "数据不足")}°）");
 
         // 满盾 α：物理网格在场高度判定 → α = 2·asin((R+60.8)/(4R))（0.10.34+ 反编译 kFieldAltitude=60.8
@@ -117,9 +113,6 @@ public static class ShieldPlannerRunner
             FullShield = opt.FullShield,
             GridDeg = gridDeg,
             BlockInflateDeg = blockInflate,
-            BuildingBlockCount = blocked.Count - (opt.BlockVeins ? FactoryScanner.ScanVeins(factory).Count : 0),
-            VeinBlockCount = opt.BlockVeins ? FactoryScanner.ScanVeins(factory).Count : 0,
-            ExistingShieldCount = existing.Count,
             GlobeFillRatio = fill,
             EstimatedAlpha = estAlpha,
             EntityCursor = factory.entityCursor,
@@ -198,8 +191,8 @@ public static class ShieldPlannerRunner
     /// ⚠️ 双方案：A=极限（当前 α，最少盾，数学口径理论 100%）；B=加强（方案 A + 按游戏网格薄弱顶点
     /// 动态补冗余，上限 6）。
     /// ⚠️ 口径诚实声明：这里的「网格覆盖%」是【角度近似】——把游戏 2617 个物理网格顶点归一化后
-    /// 按角距 ≤α 判定，并非 shader 高度场的官方值；官方口径以 F12「防御覆盖度」为准。
-    /// F10/F11 默认放置方案 B；方案 A 数字打进日志对比。</summary>
+    /// 按角距 ≤α 判定，并非 shader 高度场的官方值；官方口径以「诊断」按钮「防御覆盖度」为准。
+    /// 代拍/蓝图默认放置方案 B；方案 A 数字打进日志对比。</summary>
     public static List<SVec3> Compute(PlanSnapshot snap)
     {
         var samples = SphereMath.FibSphere(20000);
@@ -241,7 +234,7 @@ public static class ShieldPlannerRunner
         double verifyB = SphereCoverSolver.Verify(comboB.ToArray(), snap.Alpha, 41000);
 
         // 网格判定点复验（2617 个游戏物理网格顶点，角度近似口径——非官方 shader 值，
-        // 官方口径以 F12 防御覆盖度为准）
+        // 官方口径以「诊断」按钮防御覆盖度为准）
         double meshCovA = MeshCoverage(comboA.ToArray(), snap);
         double meshCovB = MeshCoverage(comboB.ToArray(), snap);
 
@@ -254,7 +247,7 @@ public static class ShieldPlannerRunner
         // 官方防御覆盖度必然更低——不要让用户误以为"放了就 100%"。
         if (meshCovB < 0.9999)
             Plugin.Log.LogWarning($"[ShieldPlanner] 注意：网格判定点(角度)覆盖仅 {meshCovB * 100:F2}%（未 100%）——" +
-                                  "薄弱顶点附近候选被禁点占满或冗余达上限，游戏实际防御覆盖度会更低，以 F12 为准");
+                                  "薄弱顶点附近候选被禁点占满或冗余达上限，游戏实际防御覆盖度会更低，以「诊断」按钮为准");
 
         // ⚠️ OpenCode 审查 P0-②：独立复验必须包含已有盾（组合覆盖）——之前只验新盾，
         // 日志 99.9951% 是"新盾单独覆盖"，与用户看到的官方覆盖%不是同一口径
@@ -363,7 +356,7 @@ public static class ShieldPlannerRunner
     }
 
     /// <summary>游戏物理网格判定点覆盖率（0..1）——角度近似口径：把 2617 个判定顶点归一化后按
-    /// 角距 ≤α 判定。⚠️ 非官方 shader 高度场口径；官方值以 F12「防御覆盖度」（globeDefenceCoveryRatio）为准。</summary>
+    /// 角距 ≤α 判定。⚠️ 非官方 shader 高度场口径；官方值以「诊断」按钮「防御覆盖度」（globeDefenceCoveryRatio）为准。</summary>
     private static double MeshCoverage(SVec3[] dirs, PlanSnapshot snap)
     {
         if (snap.MeshVerts.Length == 0 || dirs.Length == 0) return 0.0;
@@ -414,7 +407,7 @@ public static class ShieldPlannerRunner
             double fill = ShieldInfo.GetGlobeFillRatio(ShieldInfo.GetATField());
             double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(ShieldInfo.GetATField());
             Plugin.Log.LogInfo($"[ShieldPlanner] 代拍完成：成功 {ok}，失败 {fail} | " +
-                               $"防御覆盖度 {cov * 100:F2}%（全球填充度 {fill * 100:F2}% 充能中，F12 可看最终）");
+                               $"防御覆盖度 {cov * 100:F2}%（全球填充度 {fill * 100:F2}% 充能中，「诊断」按钮可看最终）");
         }
         else
             Plugin.Log.LogInfo($"[ShieldPlanner] 计划 {dirs.Count} 个护盾（坐标见上）");

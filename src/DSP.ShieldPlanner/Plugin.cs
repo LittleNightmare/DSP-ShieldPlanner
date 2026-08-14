@@ -28,7 +28,7 @@ public class Plugin : BaseUnityPlugin
     private PlanSnapshot? _taskSnap;      // 快照副本（落地前对比建造变化用）
     private bool _pausedLogged;           // 暂停延迟落地只提示一次
 
-    // F11 结果缓存：求解完成时玩家正处建造/粘贴模式 → 退出后自动打开粘贴
+    // 蓝图结果缓存：求解完成时玩家正处建造/粘贴模式 → 退出后自动打开粘贴
     private List<SVec3>? _pendingBlueprint;
     private PlanetData? _pendingPlanet;
     private List<SVec3>? _pendingExisting;
@@ -36,8 +36,8 @@ public class Plugin : BaseUnityPlugin
 
     private float _configSaveAt;          // 配置定时落盘（面板拖动时不高频写盘）
 
-    private double _lastFill = -1.0;   // 上次 F12 的全球填充度（差值反推用）
-    private int _lastCount = -1;       // 上次 F12 的护盾数
+    private double _lastFill = -1.0;   // 上次诊断的全球填充度（差值反推用）
+    private int _lastCount = -1;       // 上次诊断的护盾数
 
     private void Awake()
     {
@@ -85,15 +85,15 @@ public class Plugin : BaseUnityPlugin
             }
             else
             {
-                // 求解中：F12 等触发键被禁用（本分支拦截），提示一声
-                if (Input.GetKeyDown(KeyCode.F12))
-                    Log.LogInfo("[ShieldPlanner] 求解中，F12 诊断暂不可用（完成后即可）");
+                // 求解中：诊断等触发键被禁用（本分支拦截），提示一声
+                if (PluginConfig.HotkeyDiagnostic.Value.IsDown())
+                    Log.LogInfo("[ShieldPlanner] 求解中，诊断热键暂不可用（完成后即可）");
                 ShieldPlannerUI.SetBusy(true);
             }
             return;
         }
 
-        // Idle：F11 结果缓存 → 玩家退出建造/粘贴模式后自动打开粘贴
+        // Idle：蓝图结果缓存 → 玩家退出建造/粘贴模式后自动打开粘贴
         if (_pendingBlueprint != null)
         {
             if (!PlayerInBuildMode())
@@ -118,93 +118,95 @@ public class Plugin : BaseUnityPlugin
         }
         ShieldPlannerUI.SetBusy(false);
 
-        if (GameMain.localPlanet == null) return;
-
-        // 组合键避免与游戏/其他 mod 的 F 键冲突（F11 曾被占用导致隐藏 UI）
-        bool ctrl = Input.GetKey(KeyCode.LeftControl) || Input.GetKey(KeyCode.RightControl);
-        bool shift = Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
-        if (!ctrl || !shift) return;
-
-        if (Input.GetKeyDown(KeyCode.F8))
+        // 面板开关不依赖星球（太空/菜单也能开）；其余功能需在星球上
+        if (PluginConfig.HotkeyTogglePanel.Value.IsDown())
         {
             ShieldPlannerUI.Toggle();
             return;
         }
 
-        if (Input.GetKeyDown(KeyCode.F9) || Input.GetKeyDown(KeyCode.F10) || Input.GetKeyDown(KeyCode.F11))
+        if (GameMain.localPlanet == null) return;
+
+        // 动作热键（计划/代拍/蓝图）：默认不绑定，按需在 cfg [Hotkeys] 绑定；面板按钮是主入口
+        bool plan = PluginConfig.HotkeyPlan.Value.IsDown();
+        bool place = PluginConfig.HotkeyPlace.Value.IsDown();
+        bool asBlueprint = PluginConfig.HotkeyBlueprint.Value.IsDown();
+        if (plan || place || asBlueprint)
         {
-            bool place = Input.GetKeyDown(KeyCode.F10);
-            bool asBlueprint = Input.GetKeyDown(KeyCode.F11);
             TryTrigger(place, asBlueprint);
             return;
         }
 
-        // Ctrl+Shift+F12：读取官方覆盖% + 反推 α（真实数据，非猜测）
-        // 注意：护盾充能分阶段（1.44GJ 启动低空/半透明，2.88GJ 支撑力100%），
-        // 必须等充满（>2.88GJ，最好 8.64GJ）后测，否则 α 偏小。
-        if (Input.GetKeyDown(KeyCode.F12))
-        {
-            var atf = ShieldInfo.GetATField();
-            if (atf == null)
-            {
-                Log.LogWarning("[ShieldPlanner] F12: 无护盾系统数据");
-                return;
-            }
-            int n = atf.generatorCount;
-            double fill = ShieldInfo.GetGlobeFillRatio(atf);
-            double defCov = ShieldInfo.GetGlobeDefenceCoverageRatio(atf);
-            double? alpha = ShieldInfo.EstimateAlpha(atf);
-            float k = ShieldInfo.GetK(atf);   // 游戏数据：护盾场衰减参数（默认材质也读得到）
-            // 几何实测诊断：塔坐标模长 + 物理网格顶点模长（定案 α 公式用）
-            var gens = ShieldInfo.GetGenerators(atf);
-            if (gens.Count > 0)
-            {
-                var h = gens[0];
-                float hm = Mathf.Sqrt(h.x * h.x + h.y * h.y + h.z * h.z);
-                // ⚠️ 不再输出"理论α(表面判定)"：该公式（2·asin(hm/(4R))）假设错误——
-                // 实测 20 盾（面心需求 37.377°）游戏覆盖 100%，shader 判定半径远大于此公式
-                Log.LogInfo($"[ShieldPlanner] 塔1坐标=({h.x:F1},{h.y:F1},{h.z:F1}) 模长={hm:F1}, 场强w={h.w:F4} | " +
-                            $"星球半径={GameMain.localPlanet.realRadius:F1}");
-            }
-            if (atf.physicsMeshVertsOriginal != null && atf.physicsMeshVertsOriginal.Length > 0)
-                Log.LogInfo($"[ShieldPlanner] 物理网格顶点[0]模长={atf.physicsMeshVertsOriginal[0].magnitude:F2}, 顶点数={atf.physicsMeshVertsOriginal.Length}");
-            // 充能阶段判断（总能量池；bwiki：1.44GJ 启动低空，2.88GJ 支撑力100%）
-            long e = atf.energy;
-            string stage = e < 1_440_000_000L ? "未启动(<1.44GJ) ⚠️不可测"
-                : e < 2_880_000_000L ? "低空护盾(1.44~2.88GJ) ⚠️α偏小"
-                : e >= atf.energyMax - 1 ? "已充满 ✅可测"
-                : "满支撑(≥2.88GJ) ✅可测";
-            Log.LogInfo($"[ShieldPlanner] F12 实测：护盾塔 {n} 个 | 能量 {e / 1e9:F2}GJ/{atf.energyMax / 1e9:F2}GJ [{stage}] | " +
-                        $"_K={k:F4}（游戏材质参数）| 全球填充度 {fill * 100:F4}%（充能） | 防御覆盖度 {defCov * 100:F4}% | " +
-                        $"防御覆盖度/N 反推 α ≈ {(alpha.HasValue ? alpha.Value.ToString("F3") : "数据不足")}°");
-            // 差值反推：与上次 F12 相比，fillRatio 增量 = 单塔净新增（更准，不受重叠低估）
-            if (_lastFill >= 0 && fill > _lastFill && n > _lastCount)
-            {
-                double delta = fill - _lastFill;
-                int added = n - _lastCount;
-                double perTower = delta / added;
-                if (perTower > 0.0 && perTower < 0.5)
-                {
-                    double cosA = 1.0 - 2.0 * perTower;
-                    double alphaSingle = System.Math.Acos(cosA) * 180.0 / System.Math.PI;
-                    Log.LogInfo($"[ShieldPlanner] 差值反推（新增 {added} 塔，单塔净覆盖 {perTower * 100:F3}%）→ " +
-                                $"满盾 α ≈ {alphaSingle:F2}°（求解器建议值，保守减 0.5° = {alphaSingle - 0.5:F2}°）");
-                }
-            }
-            _lastFill = fill;
-            _lastCount = n;
-            // 建议求解 α：仅在覆盖未达标（<99.9%）时提示——饱和（≥99.9%）时反推失真（重叠低估），
-            // 输出 25.8° 这种假值会诱导用户把 α 调小 → 多放 20 个盾（2026-08-09 实测教训：
-            // 干净星球 20 盾 α=38.05 布局游戏口径 100.0000%，α 公式无需修正）
-            if (alpha.HasValue && fill < 0.999)
-                Log.LogInfo($"[ShieldPlanner] 建议求解 α：满盾模式可尝试 {alpha.Value:F1}°（保守减 0.5° = {(alpha.Value - 0.5):F1}°）");
-            else if (alpha.HasValue)
-                Log.LogInfo($"[ShieldPlanner] 全球填充度 {fill * 100:F2}% 已达上限，α 反推因重叠低估失真，不再建议调整；" +
-                            "求解 α=38.05°（R=200）经验证与游戏口径一致");
-        }
+        // 诊断热键：读取官方覆盖% + 反推 α（真实数据，非猜测）。默认不绑定。
+        if (PluginConfig.HotkeyDiagnostic.Value.IsDown())
+            RunDiagnostic();
     }
 
-    /// <summary>触发一次求解（F9/F10/F11 或面板按钮共用）。边界防护统一在此。</summary>
+    /// <summary>实测诊断（面板「诊断」按钮或诊断热键共用）：读官方填充度/防御覆盖度 + 反推 α。
+    /// 注意：护盾充能分阶段（1.44GJ 启动低空/半透明，2.88GJ 支撑力100%），必须等充满（>2.88GJ）后测。</summary>
+    internal static void RunDiagnostic()
+    {
+        var atf = ShieldInfo.GetATField();
+        if (atf == null)
+        {
+            Log.LogWarning("[ShieldPlanner] 诊断：无护盾系统数据");
+            return;
+        }
+        var inst = Instance;
+        int n = atf.generatorCount;
+        double fill = ShieldInfo.GetGlobeFillRatio(atf);
+        double defCov = ShieldInfo.GetGlobeDefenceCoverageRatio(atf);
+        double? alpha = ShieldInfo.EstimateAlpha(atf);
+        float k = ShieldInfo.GetK(atf);   // 游戏数据：护盾场衰减参数（默认材质也读得到）
+        // 几何实测诊断：塔坐标模长 + 物理网格顶点模长（定案 α 公式用）
+        var gens = ShieldInfo.GetGenerators(atf);
+        if (gens.Count > 0)
+        {
+            var h = gens[0];
+            float hm = Mathf.Sqrt(h.x * h.x + h.y * h.y + h.z * h.z);
+            // ⚠️ 不再输出"理论α(表面判定)"：该公式（2·asin(hm/(4R))）假设错误——
+            // 实测 20 盾（面心需求 37.377°）游戏覆盖 100%，shader 判定半径远大于此公式
+            Log.LogInfo($"[ShieldPlanner] 塔1坐标=({h.x:F1},{h.y:F1},{h.z:F1}) 模长={hm:F1}, 场强w={h.w:F4} | " +
+                        $"星球半径={GameMain.localPlanet.realRadius:F1}");
+        }
+        if (atf.physicsMeshVertsOriginal != null && atf.physicsMeshVertsOriginal.Length > 0)
+            Log.LogInfo($"[ShieldPlanner] 物理网格顶点[0]模长={atf.physicsMeshVertsOriginal[0].magnitude:F2}, 顶点数={atf.physicsMeshVertsOriginal.Length}");
+        // 充能阶段判断（总能量池；bwiki：1.44GJ 启动低空，2.88GJ 支撑力100%）
+        long e = atf.energy;
+        string stage = e < 1_440_000_000L ? "未启动(<1.44GJ) ⚠️不可测"
+            : e < 2_880_000_000L ? "低空护盾(1.44~2.88GJ) ⚠️α偏小"
+            : e >= atf.energyMax - 1 ? "已充满 ✅可测"
+            : "满支撑(≥2.88GJ) ✅可测";
+        Log.LogInfo($"[ShieldPlanner] 诊断实测：护盾塔 {n} 个 | 能量 {e / 1e9:F2}GJ/{atf.energyMax / 1e9:F2}GJ [{stage}] | " +
+                    $"_K={k:F4}（游戏材质参数）| 全球填充度 {fill * 100:F4}%（充能） | 防御覆盖度 {defCov * 100:F4}% | " +
+                    $"防御覆盖度/N 反推 α ≈ {(alpha.HasValue ? alpha.Value.ToString("F3") : "数据不足")}°");
+        // 差值反推：与上次诊断相比，fillRatio 增量 = 单塔净新增（更准，不受重叠低估）
+        if (inst._lastFill >= 0 && fill > inst._lastFill && n > inst._lastCount)
+        {
+            double delta = fill - inst._lastFill;
+            int added = n - inst._lastCount;
+            double perTower = delta / added;
+            if (perTower > 0.0 && perTower < 0.5)
+            {
+                double cosA = 1.0 - 2.0 * perTower;
+                double alphaSingle = System.Math.Acos(cosA) * 180.0 / System.Math.PI;
+                Log.LogInfo($"[ShieldPlanner] 差值反推（新增 {added} 塔，单塔净覆盖 {perTower * 100:F3}%）→ " +
+                            $"满盾 α ≈ {alphaSingle:F2}°（求解器建议值，保守减 0.5° = {alphaSingle - 0.5:F2}°）");
+            }
+        }
+        inst._lastFill = fill;
+        inst._lastCount = n;
+        // 建议求解 α：仅在覆盖未达标（<99.9%）时提示——饱和（≥99.9%）时反推失真（重叠低估），
+        // 输出 25.8° 这种假值会诱导用户把 α 调小 → 多放 20 个盾（2026-08-09 实测教训：
+        // 干净星球 20 盾 α=38.05 布局游戏口径 100.0000%，α 公式无需修正）
+        if (alpha.HasValue && fill < 0.999)
+            Log.LogInfo($"[ShieldPlanner] 建议求解 α：满盾模式可尝试 {alpha.Value:F1}°（保守减 0.5° = {(alpha.Value - 0.5):F1}°）");
+        else if (alpha.HasValue)
+            Log.LogInfo($"[ShieldPlanner] 全球填充度 {fill * 100:F2}% 已达上限，α 反推因重叠低估失真，不再建议调整；" +
+                        "求解 α=38.05°（R=200）经验证与游戏口径一致");
+    }
+
+    /// <summary>触发一次求解（面板按钮或可选热键共用）。边界防护统一在此。</summary>
     internal static void TryTrigger(bool place, bool asBlueprint)
     {
         // 边界：求解中拒绝一切触发（面板按钮绕过 Update 的 busy-return，必须在此加锁）
@@ -228,7 +230,7 @@ public class Plugin : BaseUnityPlugin
             ShieldPlannerUI.ShowBanner("ShieldPlanner：气态星无法放置护盾", 5f);
             return;
         }
-        Log.LogInfo($"[ShieldPlanner] Ctrl+Shift+{(place ? "F10" : asBlueprint ? "F11" : "F9")}: " +
+        Log.LogInfo($"[ShieldPlanner] {(place ? "代拍" : asBlueprint ? "蓝图" : "计划")}：" +
                     $"{(place ? "计算并放置" : asBlueprint ? "计算并生成粘贴蓝图" : "计算计划")}…");
 
         // 主线程快照（Unity API 只能在主线程访问）
@@ -254,7 +256,7 @@ public class Plugin : BaseUnityPlugin
         inst._taskSnap = snap;
         inst._task = Task.Run(() => ShieldPlannerRunner.Compute(snap));
         ShieldPlannerUI.SetBusy(true);
-        // ⚠️ 横幅文案必须区分模式：F9（仅计算）显示"完成自动落地"会误导用户以为要代拍（用户实测反馈）
+        // ⚠️ 横幅文案必须区分模式：计划（仅计算）显示"完成自动落地"会误导用户以为要代拍（用户实测反馈）
         ShieldPlannerUI.ShowBanner(place ? "ShieldPlanner 求解中…（完成自动放置）" :
                                    asBlueprint ? "ShieldPlanner 求解中…（完成后打开蓝图粘贴）" :
                                    "ShieldPlanner 求解中…（仅计算，不放置）", 5f);
@@ -315,7 +317,7 @@ public class Plugin : BaseUnityPlugin
                 ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail);
                 // 放置完成提示（护盾还需充能，覆盖% 即时值无意义——用户实测定案：不弹验证弹完成）
                 if (place)
-                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok} 个，失败 {fail} 个（充能完成后 F12 查覆盖%）", 8f);
+                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok} 个，失败 {fail} 个（充能完成后用「诊断」按钮查覆盖%）", 8f);
             }
         }
         catch (System.Exception e)
@@ -362,9 +364,9 @@ public class Plugin : BaseUnityPlugin
         // 旋转（R）或光标高纬会触发"蓝图子区域被分割"。社区全球蓝图须在赤道附近粘贴。
         if (nRef > 0)
         {
-            Log.LogInfo("[ShieldPlanner] 注意：已有护盾的【补洞】请用 Ctrl+Shift+F10 代拍（绝对坐标，蓝图经度相位跟随光标无法对齐）。" +
-                        "F11 蓝图仅用于全新铺设（无已有盾）：光标放赤道附近 + 保持 0° 旋转，否则提示\"子区域被分割\"。");
-            ShieldPlannerUI.ShowBanner("已有护盾补洞请用 F10 代拍；F11 仅全新铺设", 8f);
+            Log.LogInfo("[ShieldPlanner] 注意：已有护盾的【补洞】请用面板「代拍」按钮（绝对坐标，蓝图经度相位跟随光标无法对齐）。" +
+                        "「蓝图」按钮仅用于全新铺设（无已有盾）：光标放赤道附近 + 保持 0° 旋转，否则提示\"子区域被分割\"。");
+            ShieldPlannerUI.ShowBanner("已有护盾补洞请用「代拍」按钮；「蓝图」仅全新铺设", 8f);
         }
         else
         {
