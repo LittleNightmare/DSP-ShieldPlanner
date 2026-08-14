@@ -199,7 +199,8 @@ public class Plugin : BaseUnityPlugin
             if (alpha.HasValue && fill < 0.999)
                 Log.LogInfo($"[ShieldPlanner] 建议求解 α：满盾模式可尝试 {alpha.Value:F1}°（保守减 0.5° = {(alpha.Value - 0.5):F1}°）");
             else if (alpha.HasValue)
-                Log.LogInfo($"[ShieldPlanner] 覆盖已达标（{fill * 100:F2}%）：当前求解 α=38.05°（R=200）经验证与游戏口径一致，无需调整");
+                Log.LogInfo($"[ShieldPlanner] 全球填充度 {fill * 100:F2}% 已达上限，α 反推因重叠低估失真，不再建议调整；" +
+                            "求解 α=38.05°（R=200）经验证与游戏口径一致");
         }
     }
 

@@ -216,7 +216,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         UIUtil.AddText(30f, 196f, root, "手动 α（°）", 16);
         _alphaSlider = MySlider.CreateSlider(240f, 192f, root, 38.05f, 30f, 60f, "F1", 240f);
         UIUtil.AddText(30f, 232f, root, "建筑禁点最小占地（格）", 16);
-        _minSizeSlider = MySlider.CreateSlider(240f, 228f, root, 1f, 1f, 3f, "F0", 240f);
+        _minSizeSlider = MySlider.CreateSlider(240f, 228f, root, 1f, 1f, 3f, "F0", 240f, true);
         _veinsCb = MyCheckBox.CreateCheckBox(30f, 262f, root, "矿脉当禁点");
         UIUtil.AddText(30f, 298f, root, "矿脉膨胀（°）", 16);
         _veinInflateSlider = MySlider.CreateSlider(240f, 294f, root, 3f, 0f, 6f, "F1", 240f);

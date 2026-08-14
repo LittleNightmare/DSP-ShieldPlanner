@@ -49,7 +49,9 @@ class Program
         var all20 = Seeds.Twenty();
         var existing = new SVec3[12];
         for (int i = 0; i < 12; i++) existing[i] = all20[i];
-        Run("full + 已有12盾补洞", 30.0, "20", null, 1.0, 34, existing);
+        // 期望：已有 12 盾恰覆盖 12 个种子点 → 种子跳过=12（P0-① 修复的核心行为，必须显式断言，
+        // 否则"已有盾不再重复选点"回归时仅靠盾数上限 34 兜不住）
+        Run("full + 已有12盾补洞", 30.0, "20", null, 1.0, 34, existing, 12);
         // 场景 8：真实 α=38.05°（物理场高度 60.8m，400m 星球）→ 20 盾 100%（十二面体 37.33°<38.05°）
         Run("full 真实α=38.05°", 38.05, "20", null, 1.0, 21, null);
         // 场景 9：真实 α + 赤道大片禁点 → 盾数略增但仍覆盖
@@ -149,11 +151,14 @@ class Program
     }
 
     static void Run(string name, double alpha, string? seed, SVec3[]? blocked,
-        double minCoverage, int? maxShields, SVec3[]? initialDirs = null)
+        double minCoverage, int? maxShields, SVec3[]? initialDirs = null, int? expectSkipped = null)
     {
         var samples = SphereMath.FibSphere(20000);
         var candidates = SphereCoverSolver.BuildCandidates(1.0, blocked ?? Array.Empty<SVec3>(), 1.5);
         var result = SphereCoverSolver.Solve(candidates, samples, alpha, seed, 8.0, initialDirs);
+        if (expectSkipped.HasValue)
+            Check(name + "（种子跳过）", result.DebugSkippedSeeds == expectSkipped.Value,
+                $"跳过种子={result.DebugSkippedSeeds}（期望 {expectSkipped.Value}）");
         // ⚠️ OpenCode 审查 P0-②/③：独立复验必须包含已有盾（组合覆盖）——只验新盾会误判
         //（修复 P0-① 后新盾不再与已有盾重叠，新盾单独覆盖必然偏低）
         var comboDirs = new List<SVec3>(result.ChosenDirs);

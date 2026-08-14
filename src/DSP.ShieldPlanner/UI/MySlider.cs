@@ -26,7 +26,7 @@ public class MySlider : MonoBehaviour
     }
 
     public static MySlider CreateSlider(float x, float y, RectTransform parent, float value,
-        float minValue, float maxValue, string format = "G", float width = 0f)
+        float minValue, float maxValue, string format = "G", float width = 0f, bool wholeNumbers = false)
     {
         var go = Object.Instantiate(_baseObject);
         go.name = "sp-slider";
@@ -37,6 +37,7 @@ public class MySlider : MonoBehaviour
         if (width > 0) rect.sizeDelta = new Vector2(width, rect.sizeDelta.y);
 
         sl.slider = go.GetComponent<Slider>();
+        sl.slider.wholeNumbers = wholeNumbers;   // 整数档位（如占地格数）吸附到整值，防拖动出小数
         // ⚠️ 学 UXAssist：slider 直接用实际值域（minValue/maxValue = 实际参数），
         // 不做 0-100 内部转换——历史教训：v0.4 的 0-100 中间层 + 映射 getter 写错
         // 导致 cfg 写入 53/56/42 百分比（候选 0 个）。转换层删掉，bug 不存在。
