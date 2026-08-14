@@ -86,7 +86,8 @@ public static class ShieldPlannerRunner
         blocked.AddRange(veins);
         blocked.AddRange(existing);
 
-        // 禁点明细（三类口径互斥：建筑≠已有盾≠矿脉，避免"建筑数"与"已有盾数"混在一起）
+        // 禁点明细（建筑/矿脉/已有盾三类，各点只归一类、不重复计数；已有盾除当禁点外，
+        // 还作为初始覆盖源参与求解，两者都会影响最终布局）
         Plugin.Log.LogInfo($"[ShieldPlanner] 禁点合计 {blocked.Count} 个：建筑 {buildings.Count}（不含盾）" +
                            $" + 矿脉 {veins.Count} + 已有盾 {existing.Count}");
 

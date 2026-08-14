@@ -118,14 +118,14 @@ public class Plugin : BaseUnityPlugin
         }
         ShieldPlannerUI.SetBusy(false);
 
-        // 面板开关不依赖星球（太空/菜单也能开）；其余功能需在星球上
+        if (GameMain.localPlanet == null) return;   // 面板/动作/诊断均需在星球上（太空/星系视图不响应热键）
+
+        // 面板开关（默认绑定）
         if (PluginConfig.HotkeyTogglePanel.Value.IsDown())
         {
             ShieldPlannerUI.Toggle();
             return;
         }
-
-        if (GameMain.localPlanet == null) return;
 
         // 动作热键（计划/代拍/蓝图）：默认不绑定，按需在 cfg [Hotkeys] 绑定；面板按钮是主入口
         bool plan = PluginConfig.HotkeyPlan.Value.IsDown();
