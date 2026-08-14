@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Generic;
 using DSP.ShieldPlanner.GameData;
 using DSP.ShieldPlanner.Solver;
 using UnityEngine;
@@ -195,16 +195,17 @@ public static class ShieldPlannerRunner
     }
 
     /// <summary>后台线程：纯算法求解（不触碰任何 Unity API）。返回新护盾方向（单位向量）。
-    /// ⚠️ 2026-08-09 双方案：A=极限（当前 α，最少盾，理论 100%，游戏口径受地形/约束影响可能 99.x%）；
-    /// B=100% 保证（方案 A 布局 + 补 2 个覆盖冗余最低点——社区经验 20+1-2 盾即游戏口径 100%，
-    /// 重跑小 α 会把 12 个面心洞全暴露 → 32 盾过度冗余，2026-08-09 用户质疑后修正）。
+    /// ⚠️ 双方案：A=极限（当前 α，最少盾，数学口径理论 100%）；B=加强（方案 A + 按游戏网格薄弱顶点
+    /// 动态补冗余，上限 6）。
+    /// ⚠️ 口径诚实声明：这里的「网格覆盖%」是【角度近似】——把游戏 2617 个物理网格顶点归一化后
+    /// 按角距 ≤α 判定，并非 shader 高度场的官方值；官方口径以 F12「防御覆盖度」为准。
     /// F10/F11 默认放置方案 B；方案 A 数字打进日志对比。</summary>
     public static List<SVec3> Compute(PlanSnapshot snap)
     {
         var samples = SphereMath.FibSphere(20000);
-        // ⚠️ 2026-08-09 用户定案：求解时必须纳入游戏物理网格判定点（2617 个）——
-        // 游戏"覆盖%"按这些顶点判定；事后补洞是治标，求解采样含游戏网格 →
-        // 求解器补到"数学采样 + 游戏网格"双口径都 100% 才停（母星 23 盾 99.8798% 的根因在此）
+        // ⚠️ 2026-08-09 用户定案：求解采样纳入游戏物理网格判定点（2617 个）——
+        // 游戏"覆盖%"按这些顶点判定；事后补洞是治标，求解采样含网格顶点 →
+        // 让求解器直接优化到覆盖这些判定点（母星 23 盾 99.8798% 的根因在此）
         if (snap.MeshVerts.Length > 0)
         {
             var all = new SVec3[samples.Length + snap.MeshVerts.Length];
@@ -213,16 +214,16 @@ public static class ShieldPlannerRunner
             samples = all;
         }
         var candidates = SphereCoverSolver.BuildCandidates(snap.GridDeg, snap.Blocked, snap.BlockInflateDeg);
-        Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个（判定采样 {samples.Length} 点，含游戏网格 {snap.MeshVerts.Length}），后台求解中…");
+        Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个（判定采样 {samples.Length} 点，含游戏网格顶点 {snap.MeshVerts.Length}），后台求解中…");
 
-        // 方案 A：极限（当前 α，最少盾——判定含游戏网格 → 数学+网格双口径 100%）
+        // 方案 A：极限（当前 α，最少盾——判定采样含网格顶点，尽量数学+网格双口径 100%）
         var resultA = SphereCoverSolver.Solve(candidates, samples, snap.Alpha,
             snap.FullShield ? "20" : "7", 8.0, snap.InitialShields);
         var comboA = new List<SVec3>(resultA.ChosenDirs);
         comboA.AddRange(snap.InitialShields);
         double verifyA = SphereCoverSolver.Verify(comboA.ToArray(), snap.Alpha, 41000);
 
-        // 方案 B：100% 保证 = 方案 A + 动态补冗余（游戏网格覆盖余量 <2° 的薄弱顶点，每簇补 1 个——
+        // 方案 B：加强 = 方案 A + 动态补冗余（网格判定点角度余量 <2° 的薄弱顶点，每簇补 1 个——
         // 数量由薄弱顶点数决定，非写死；上限 6 防极端。社区共识：99.98% 加 1-2 塔即 100%；
         // 母星约束场景 99.89% 需要 3 个，且要补在网格薄弱点而非"离盾最远"）
         var resultB = new CoverResult
@@ -239,14 +240,21 @@ public static class ShieldPlannerRunner
         comboB.AddRange(snap.InitialShields);
         double verifyB = SphereCoverSolver.Verify(comboB.ToArray(), snap.Alpha, 41000);
 
-        // 游戏网格口径复验（两个方案都打——用户看游戏面板就是这个口径）
+        // 网格判定点复验（2617 个游戏物理网格顶点，角度近似口径——非官方 shader 值，
+        // 官方口径以 F12 防御覆盖度为准）
         double meshCovA = MeshCoverage(comboA.ToArray(), snap);
         double meshCovB = MeshCoverage(comboB.ToArray(), snap);
 
         Plugin.Log.LogInfo($"[ShieldPlanner] 方案对比：A（极限，α={snap.Alpha:F1}°）→ {comboA.Count - snap.InitialShields.Length} 盾，" +
-                           $"数学复验 {verifyA * 100:F4}% / 游戏网格 {meshCovA * 100:F2}%；" +
-                           $"B（100%保证，+{extras.Count} 冗余）→ {comboB.Count - snap.InitialShields.Length} 盾，" +
-                           $"数学复验 {verifyB * 100:F4}% / 游戏网格 {meshCovB * 100:F2}%。默认放置方案 B");
+                           $"数学复验 {verifyA * 100:F4}% / 网格判定点(角度) {meshCovA * 100:F2}%；" +
+                           $"B（加强，+{extras.Count} 冗余）→ {comboB.Count - snap.InitialShields.Length} 盾，" +
+                           $"数学复验 {verifyB * 100:F4}% / 网格判定点(角度) {meshCovB * 100:F2}%。默认放置方案 B");
+
+        // 诚实提示：即便角度口径也未 100% 时（薄弱顶点被禁点占满 / 冗余达上限），
+        // 官方防御覆盖度必然更低——不要让用户误以为"放了就 100%"。
+        if (meshCovB < 0.9999)
+            Plugin.Log.LogWarning($"[ShieldPlanner] 注意：网格判定点(角度)覆盖仅 {meshCovB * 100:F2}%（未 100%）——" +
+                                  "薄弱顶点附近候选被禁点占满或冗余达上限，游戏实际防御覆盖度会更低，以 F12 为准");
 
         // ⚠️ OpenCode 审查 P0-②：独立复验必须包含已有盾（组合覆盖）——之前只验新盾，
         // 日志 99.9951% 是"新盾单独覆盖"，与用户看到的官方覆盖%不是同一口径
@@ -354,7 +362,8 @@ public static class ShieldPlannerRunner
         return result;
     }
 
-    /// <summary>游戏物理网格判定点覆盖率（0..1）——与游戏面板"覆盖%"同口径（2617 判定顶点）。</summary>
+    /// <summary>游戏物理网格判定点覆盖率（0..1）——角度近似口径：把 2617 个判定顶点归一化后按
+    /// 角距 ≤α 判定。⚠️ 非官方 shader 高度场口径；官方值以 F12「防御覆盖度」（globeDefenceCoveryRatio）为准。</summary>
     private static double MeshCoverage(SVec3[] dirs, PlanSnapshot snap)
     {
         if (snap.MeshVerts.Length == 0 || dirs.Length == 0) return 0.0;
