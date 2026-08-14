@@ -34,10 +34,9 @@ public class Plugin : BaseUnityPlugin
     private List<SVec3>? _pendingExisting;
     private bool _pendingReform;
 
-    private float _verifyAt = -1f;        // F10 自动验证计时（AutoVerify）
     private float _configSaveAt;          // 配置定时落盘（面板拖动时不高频写盘）
 
-    private double _lastFill = -1.0;   // 上次 F12 的覆盖%（差值反推用）
+    private double _lastFill = -1.0;   // 上次 F12 的全球填充度（差值反推用）
     private int _lastCount = -1;       // 上次 F12 的护盾数
 
     private void Awake()
@@ -53,7 +52,6 @@ public class Plugin : BaseUnityPlugin
     {
         _task = null;              // 后台任务结果直接丢弃，不落地（防关游戏残留 NRE）
         _pendingBlueprint = null;
-        _verifyAt = -1f;
         ShieldPlannerUI.OnModDestroy();
         Log.LogInfo("[ShieldPlanner] mod 卸载：未完成的结果已丢弃");
     }
@@ -120,18 +118,6 @@ public class Plugin : BaseUnityPlugin
         }
         ShieldPlannerUI.SetBusy(false);
 
-        // F10 代拍自动验证（放置后延迟读官方覆盖%）
-        if (_verifyAt > 0f && Time.realtimeSinceStartup >= _verifyAt)
-        {
-            _verifyAt = -1f;
-            var atf = ShieldInfo.GetATField();
-            double fill = ShieldInfo.GetGlobeFillRatio(atf);
-            long e = atf?.energy ?? 0;
-            Log.LogInfo($"[ShieldPlanner] 自动验证：官方覆盖% {fill * 100:F2}%，能量 {e / 1e9:F2}GJ " +
-                        $"(充能未满则偏低，等充满后 Ctrl+Shift+F12 复核)");
-            ShieldPlannerUI.ShowBanner($"代拍验证：覆盖 {fill * 100:F2}%", 6f);
-        }
-
         if (GameMain.localPlanet == null) return;
 
         // 组合键避免与游戏/其他 mod 的 F 键冲突（F11 曾被占用导致隐藏 UI）
@@ -175,8 +161,10 @@ public class Plugin : BaseUnityPlugin
             {
                 var h = gens[0];
                 float hm = Mathf.Sqrt(h.x * h.x + h.y * h.y + h.z * h.z);
+                // ⚠️ 不再输出"理论α(表面判定)"：该公式（2·asin(hm/(4R))）假设错误——
+                // 实测 20 盾（面心需求 37.377°）游戏覆盖 100%，shader 判定半径远大于此公式
                 Log.LogInfo($"[ShieldPlanner] 塔1坐标=({h.x:F1},{h.y:F1},{h.z:F1}) 模长={hm:F1}, 场强w={h.w:F4} | " +
-                            $"星球半径={GameMain.localPlanet.realRadius:F1}, 理论α(表面判定)={2 * System.Math.Asin(hm / (4 * GameMain.localPlanet.realRadius)) * 180 / System.Math.PI:F2}°");
+                            $"星球半径={GameMain.localPlanet.realRadius:F1}");
             }
             if (atf.physicsMeshVertsOriginal != null && atf.physicsMeshVertsOriginal.Length > 0)
                 Log.LogInfo($"[ShieldPlanner] 物理网格顶点[0]模长={atf.physicsMeshVertsOriginal[0].magnitude:F2}, 顶点数={atf.physicsMeshVertsOriginal.Length}");
@@ -187,8 +175,8 @@ public class Plugin : BaseUnityPlugin
                 : e >= atf.energyMax - 1 ? "已充满 ✅可测"
                 : "满支撑(≥2.88GJ) ✅可测";
             Log.LogInfo($"[ShieldPlanner] F12 实测：护盾塔 {n} 个 | 能量 {e / 1e9:F2}GJ/{atf.energyMax / 1e9:F2}GJ [{stage}] | " +
-                        $"_K={k:F4}（游戏材质参数）| 覆盖% {fill * 100:F4}% | 防御覆盖% {defCov * 100:F4}% | " +
-                        $"总覆盖/N 反推 α ≈ {(alpha.HasValue ? alpha.Value.ToString("F3") : "数据不足")}°");
+                        $"_K={k:F4}（游戏材质参数）| 全球填充度 {fill * 100:F4}%（充能） | 防御覆盖度 {defCov * 100:F4}% | " +
+                        $"防御覆盖度/N 反推 α ≈ {(alpha.HasValue ? alpha.Value.ToString("F3") : "数据不足")}°");
             // 差值反推：与上次 F12 相比，fillRatio 增量 = 单塔净新增（更准，不受重叠低估）
             if (_lastFill >= 0 && fill > _lastFill && n > _lastCount)
             {
@@ -205,14 +193,27 @@ public class Plugin : BaseUnityPlugin
             }
             _lastFill = fill;
             _lastCount = n;
-            if (alpha.HasValue)
+            // 建议求解 α：仅在覆盖未达标（<99.9%）时提示——饱和（≥99.9%）时反推失真（重叠低估），
+            // 输出 25.8° 这种假值会诱导用户把 α 调小 → 多放 20 个盾（2026-08-09 实测教训：
+            // 干净星球 20 盾 α=38.05 布局游戏口径 100.0000%，α 公式无需修正）
+            if (alpha.HasValue && fill < 0.999)
                 Log.LogInfo($"[ShieldPlanner] 建议求解 α：满盾模式可尝试 {alpha.Value:F1}°（保守减 0.5° = {(alpha.Value - 0.5):F1}°）");
+            else if (alpha.HasValue)
+                Log.LogInfo($"[ShieldPlanner] 覆盖已达标（{fill * 100:F2}%）：当前求解 α=38.05°（R=200）经验证与游戏口径一致，无需调整");
         }
     }
 
     /// <summary>触发一次求解（F9/F10/F11 或面板按钮共用）。边界防护统一在此。</summary>
     internal static void TryTrigger(bool place, bool asBlueprint)
     {
+        // 边界：求解中拒绝一切触发（面板按钮绕过 Update 的 busy-return，必须在此加锁）
+        var inst = Instance;
+        if (inst._task != null)
+        {
+            Log.LogWarning("[ShieldPlanner] 求解中，已忽略本次触发（完成后可再次操作）");
+            ShieldPlannerUI.ShowBanner("求解中，请等待完成后再操作", 5f);
+            return;
+        }
         var planet = GameMain.localPlanet;
         if (planet == null)
         {
@@ -244,7 +245,6 @@ public class Plugin : BaseUnityPlugin
         var snap = ShieldPlannerRunner.Snapshot(opt);
         if (snap == null) return;
 
-        var inst = Instance;
         inst._taskPlanet = planet;
         inst._taskPlace = place;
         inst._taskAsBlueprint = asBlueprint;
@@ -253,7 +253,10 @@ public class Plugin : BaseUnityPlugin
         inst._taskSnap = snap;
         inst._task = Task.Run(() => ShieldPlannerRunner.Compute(snap));
         ShieldPlannerUI.SetBusy(true);
-        ShieldPlannerUI.ShowBanner("ShieldPlanner 求解中…（完成自动落地）", 5f);
+        // ⚠️ 横幅文案必须区分模式：F9（仅计算）显示"完成自动落地"会误导用户以为要代拍（用户实测反馈）
+        ShieldPlannerUI.ShowBanner(place ? "ShieldPlanner 求解中…（完成自动放置）" :
+                                   asBlueprint ? "ShieldPlanner 求解中…（完成后打开蓝图粘贴）" :
+                                   "ShieldPlanner 求解中…（仅计算，不放置）", 5f);
         Log.LogInfo("[ShieldPlanner] 后台计算中…（游戏不卡，完成后自动落地；求解中触发键已禁用）");
     }
 
@@ -308,10 +311,10 @@ public class Plugin : BaseUnityPlugin
             }
             else
             {
-                ShieldPlannerRunner.Finalize(planet, dirs, place);
-                // F10 代拍自动验证（延迟读官方覆盖%，充能完成前偏低）
-                if (place && PluginConfig.AutoVerify.Value)
-                    _verifyAt = Time.realtimeSinceStartup + 10f;
+                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail);
+                // 放置完成提示（护盾还需充能，覆盖% 即时值无意义——用户实测定案：不弹验证弹完成）
+                if (place)
+                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok} 个，失败 {fail} 个（充能完成后 F12 查覆盖%）", 8f);
             }
         }
         catch (System.Exception e)
@@ -375,5 +378,5 @@ public static class PluginInfo
 {
     public const string PLUGIN_GUID = "dsp.shieldplanner";
     public const string PLUGIN_NAME = "DSP ShieldPlanner";
-    public const string PLUGIN_VERSION = "0.3.0";
+    public const string PLUGIN_VERSION = "0.5.0";
 }

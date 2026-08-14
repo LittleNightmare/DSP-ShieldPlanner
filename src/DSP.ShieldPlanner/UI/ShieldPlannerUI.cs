@@ -33,7 +33,6 @@ public static class ShieldPlannerUI
         if (_win == null)
         {
             ShieldPlannerWindow.InitBaseObject();
-            MyCheckBox.InitBaseObject();
             MySlider.InitBaseObject();
             _win = ShieldPlannerWindow.Create();
         }
@@ -80,29 +79,64 @@ public static class ShieldPlannerUI
 /// <summary>设置窗口本体（游戏 UI 生命周期 ManualBehaviour）。</summary>
 public class ShieldPlannerWindow : ManualBehaviour
 {
-    private const float WinWidth = 520f;
-    private const float WinHeight = 588f;
+    private const float WinWidth = 640f;
+    private const float WinHeight = 620f;
 
     private Text _statusText = null!;
     private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
-    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _reformCb = null!, _verifyCb = null!;
+    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _reformCb = null!;
     private MySlider _alphaSlider = null!, _minSizeSlider = null!, _veinInflateSlider = null!, _blockInflateSlider = null!, _gridSlider = null!;
 
     private static GameObject _baseObject = null!;
 
-    /// <summary>窗口基座：克隆游戏分拣器窗口，只留 panel-bg（背景）+ shadow（阴影）。</summary>
+    /// <summary>窗口基座：克隆游戏分拣器窗口，深度清理为只剩背景/标题/关闭按钮。
+    /// ⚠️ 历史教训：Destroy 延迟到帧末 → 克隆体上 UIInserterWindow 复活（每帧恢复源尺寸 290 + 状态区刷新）；
+    /// panel-bg 内部的分拣器功能子物体（filter-back"设置筛选器"/take-back/state）是残留文本来源——必须清。</summary>
     public static void InitBaseObject()
     {
         if (_baseObject) return;
         var go = Instantiate(UIRoot.instance.uiGame.inserterWindow.gameObject);
         go.SetActive(false);
         go.name = "sp-window-base";
-        Destroy(go.GetComponent<UIInserterWindow>());
+        DestroyImmediate(go.GetComponent<UIInserterWindow>());
+        DestroyImmediate(go.GetComponent<Localizer>());
+        foreach (var l in go.GetComponents<UnityEngine.UI.LayoutGroup>())
+            DestroyImmediate(l);
+        foreach (var l in go.GetComponents<AspectRatioFitter>())
+            DestroyImmediate(l);
         for (var i = go.transform.childCount - 1; i >= 0; i--)
         {
             var child = go.transform.GetChild(i).gameObject;
             if (child.name != "panel-bg" && child.name != "shadow")
-                Destroy(child);
+                DestroyImmediate(child);
+        }
+        // panel-bg 内部功能子物体清理（"设置筛选器"真身在 filter-back/filter-name）
+        var panelBg = go.transform.Find("panel-bg");
+        if (panelBg != null)
+        {
+            foreach (var name in new[] { "filter-back", "take-back", "state" })
+            {
+                var t = panelBg.Find(name);
+                if (t != null) DestroyImmediate(t.gameObject);
+            }
+        }
+        var panelBgRt = go.transform.Find("panel-bg")?.GetComponent<RectTransform>();
+        var shadow = go.transform.Find("shadow")?.GetComponent<RectTransform>();
+        if (panelBgRt != null)
+        {
+            panelBgRt.anchorMin = Vector2.zero;
+            panelBgRt.anchorMax = Vector2.one;
+            panelBgRt.pivot = new Vector2(0.5f, 0.5f);
+            panelBgRt.offsetMin = Vector2.zero;
+            panelBgRt.offsetMax = Vector2.zero;
+        }
+        if (shadow != null)
+        {
+            shadow.anchorMin = Vector2.zero;
+            shadow.anchorMax = Vector2.one;
+            shadow.pivot = new Vector2(0.5f, 0.5f);
+            shadow.offsetMin = Vector2.zero;
+            shadow.offsetMax = Vector2.zero;
         }
         _baseObject = go;
     }
@@ -114,7 +148,12 @@ public class ShieldPlannerWindow : ManualBehaviour
         go.SetActive(false);
         var win = go.AddComponent<ShieldPlannerWindow>();
         var btn = go.transform.Find("panel-bg")?.gameObject.GetComponentInChildren<Button>();
-        if (btn != null) btn.onClick.AddListener(win.Close);
+        if (btn != null)
+        {
+            // 清空再绑定：克隆自源窗口的 onClick 可能还引用已销毁的 UIInserterWindow（点击静默无反应）
+            btn.onClick.RemoveAllListeners();
+            btn.onClick.AddListener(win.Close);
+        }
         win.SetTitle("DSP ShieldPlanner 设置");
         win._Create();
         win._Init(null);
@@ -132,7 +171,23 @@ public class ShieldPlannerWindow : ManualBehaviour
     private void SetTitle(string title)
     {
         var txt = transform.Find("panel-bg/title-text")?.gameObject.GetComponent<Text>();
-        if (txt != null) txt.text = title;
+        if (txt != null)
+        {
+            UIUtil.ApplyTextFont(txt, txt.fontSize);
+            UIUtil.StripTextFx(txt.gameObject);
+            txt.text = title;
+        }
+    }
+
+    /// <summary>打开时强制校正实际尺寸（克隆源窗口 290 宽曾被外部覆盖，此处锁死 640）。</summary>
+    protected override void _OnOpen()
+    {
+        base._OnOpen();
+        if (transform is RectTransform rt)
+        {
+            rt.anchoredPosition = new Vector2(0f, 0f);
+            rt.sizeDelta = new Vector2(WinWidth, WinHeight);
+        }
     }
 
     protected override bool _OnInit()
@@ -152,37 +207,36 @@ public class ShieldPlannerWindow : ManualBehaviour
         var root = (RectTransform)transform;
 
         // —— 状态行 ——
-        _statusText = UIUtil.AddText(30f, 62f, root, "状态：空闲", 16);
+        _statusText = UIUtil.AddText(30f, 64f, root, "状态：空闲", 18);
 
         // —— 求解设置 ——
-        UIUtil.AddText(30f, 94f, root, "—— 求解设置 ——", 14);
-        _fullCb = MyCheckBox.CreateCheckBox(30f, 118f, root, "满盾模式（100% 覆盖；不勾=防降落 7 盾）");
-        _alphaAutoCb = MyCheckBox.CreateCheckBox(30f, 148f, root, "α 自动（按星球半径计算）");
-        UIUtil.AddText(30f, 186f, root, "手动 α（°）", 14);
-        _alphaSlider = MySlider.CreateSlider(180f, 182f, root, 38.05f, 30f, 60f, "F1", 240f);
-        UIUtil.AddText(30f, 222f, root, "建筑禁点最小占地（格）", 14);
-        _minSizeSlider = MySlider.CreateSlider(180f, 218f, root, 1f, 1f, 3f, "F0", 240f);
-        _veinsCb = MyCheckBox.CreateCheckBox(30f, 252f, root, "矿脉当禁点");
-        UIUtil.AddText(30f, 284f, root, "矿脉膨胀（°）", 14);
-        _veinInflateSlider = MySlider.CreateSlider(180f, 280f, root, 3f, 0f, 6f, "F1", 240f);
-        UIUtil.AddText(30f, 320f, root, "禁点膨胀（°）", 14);
-        _blockInflateSlider = MySlider.CreateSlider(180f, 316f, root, 1.5f, 0f, 4f, "F1", 240f);
-        UIUtil.AddText(30f, 356f, root, "候选网格间隔（°）", 14);
-        _gridSlider = MySlider.CreateSlider(180f, 352f, root, 1f, 0.5f, 2f, "F2", 240f);
+        UIUtil.AddText(30f, 100f, root, "—— 求解设置 ——", 16);
+        _fullCb = MyCheckBox.CreateCheckBox(30f, 128f, root, "满盾模式（100% 覆盖；不勾=防降落 7 盾）");
+        _alphaAutoCb = MyCheckBox.CreateCheckBox(30f, 158f, root, "α 自动（按星球半径计算）");
+        UIUtil.AddText(30f, 196f, root, "手动 α（°）", 16);
+        _alphaSlider = MySlider.CreateSlider(240f, 192f, root, 38.05f, 30f, 60f, "F1", 240f);
+        UIUtil.AddText(30f, 232f, root, "建筑禁点最小占地（格）", 16);
+        _minSizeSlider = MySlider.CreateSlider(240f, 228f, root, 1f, 1f, 3f, "F0", 240f);
+        _veinsCb = MyCheckBox.CreateCheckBox(30f, 262f, root, "矿脉当禁点");
+        UIUtil.AddText(30f, 298f, root, "矿脉膨胀（°）", 16);
+        _veinInflateSlider = MySlider.CreateSlider(240f, 294f, root, 3f, 0f, 6f, "F1", 240f);
+        UIUtil.AddText(30f, 334f, root, "禁点膨胀（°）", 16);
+        _blockInflateSlider = MySlider.CreateSlider(240f, 330f, root, 1.5f, 0f, 4f, "F1", 240f);
+        UIUtil.AddText(30f, 370f, root, "候选网格间隔（°）", 16);
+        _gridSlider = MySlider.CreateSlider(240f, 366f, root, 1f, 0.5f, 2f, "F2", 240f);
 
         // —— 蓝图与放置 ——
-        UIUtil.AddText(30f, 396f, root, "—— 蓝图与放置 ——", 14);
-        _reformCb = MyCheckBox.CreateCheckBox(30f, 420f, root, "蓝图自带地基（全球蓝图机制不兼容，自动降级）");
-        _verifyCb = MyCheckBox.CreateCheckBox(30f, 450f, root, "F10 代拍后自动验证覆盖%");
+        UIUtil.AddText(30f, 412f, root, "—— 蓝图与放置 ——", 16);
+        _reformCb = MyCheckBox.CreateCheckBox(30f, 440f, root, "蓝图自带地基（全球蓝图机制不兼容，自动降级）");
 
         // —— 动作按钮（求解中禁用）——
-        _planBtn = UIUtil.AddButton(30f, 482f, 140f, root, "计划 (F9)", 16, () => Plugin.TryTrigger(false, false));
-        _placeBtn = UIUtil.AddButton(176f, 482f, 140f, root, "代拍 (F10)", 16, () => Plugin.TryTrigger(true, false));
-        _blueprintBtn = UIUtil.AddButton(322f, 482f, 140f, root, "蓝图 (F11)", 16, () => Plugin.TryTrigger(false, true));
+        _planBtn = UIUtil.AddButton(30f, 504f, 140f, root, "计划 (F9)", 18, () => Plugin.TryTrigger(false, false));
+        _placeBtn = UIUtil.AddButton(186f, 504f, 140f, root, "代拍 (F10)", 18, () => Plugin.TryTrigger(true, false));
+        _blueprintBtn = UIUtil.AddButton(342f, 504f, 140f, root, "蓝图 (F11)", 18, () => Plugin.TryTrigger(false, true));
 
         // —— 底部热键提示 ——
-        UIUtil.AddText(30f, 532f, root,
-            "热键：Ctrl+Shift+F8 面板 · F9 计划 / F10 代拍 / F11 蓝图 / F12 诊断 | 求解中按钮禁用", 12);
+        UIUtil.AddText(30f, 560f, root,
+            "热键：Ctrl+Shift+F8 面板 · F9 计划 / F10 代拍 / F11 蓝图 / F12 诊断 | 求解中按钮禁用", 14);
 
         LoadFromConfig();
         RefreshState();
@@ -192,9 +246,9 @@ public class ShieldPlannerWindow : ManualBehaviour
     private void LoadFromConfig()
     {
         _fullCb.Checked = PluginConfig.FullShield.Value;
-        _fullCb.uiButton.onClick += _ => PluginConfig.FullShield.Value = _fullCb.Checked;
+        _fullCb.OnClicked += () => PluginConfig.FullShield.Value = _fullCb.Checked;
         _alphaAutoCb.Checked = PluginConfig.AlphaAuto.Value;
-        _alphaAutoCb.uiButton.onClick += _ =>
+        _alphaAutoCb.OnClicked += () =>
         {
             PluginConfig.AlphaAuto.Value = _alphaAutoCb.Checked;
             _alphaSlider.SetEnable(!_alphaAutoCb.Checked);
@@ -210,7 +264,7 @@ public class ShieldPlannerWindow : ManualBehaviour
             PluginConfig.MinBuildSize.Value = Mathf.RoundToInt(_minSizeSlider.Value);
         });
         _veinsCb.Checked = PluginConfig.BlockVeins.Value;
-        _veinsCb.uiButton.onClick += _ =>
+        _veinsCb.OnClicked += () =>
         {
             PluginConfig.BlockVeins.Value = _veinsCb.Checked;
             _veinInflateSlider.SetEnable(_veinsCb.Checked);
@@ -231,18 +285,19 @@ public class ShieldPlannerWindow : ManualBehaviour
             PluginConfig.GridDeg.Value = _gridSlider.Value;
         });
         _reformCb.Checked = PluginConfig.BlueprintReform.Value;
-        _reformCb.uiButton.onClick += _ => PluginConfig.BlueprintReform.Value = _reformCb.Checked;
-        _verifyCb.Checked = PluginConfig.AutoVerify.Value;
-        _verifyCb.uiButton.onClick += _ => PluginConfig.AutoVerify.Value = _verifyCb.Checked;
+        _reformCb.OnClicked += () => PluginConfig.BlueprintReform.Value = _reformCb.Checked;
 
         _alphaSlider.SetEnable(!_alphaAutoCb.Checked);
         _veinInflateSlider.SetEnable(_veinsCb.Checked);
     }
 
-    /// <summary>每帧（窗口打开时）：Esc 关闭 + 状态行/按钮同步。</summary>
+    /// <summary>每帧（窗口打开时）：尺寸锁死 + Esc 关闭 + 状态行/按钮同步。</summary>
     protected override void _OnUpdate()
     {
         base._OnUpdate();
+        // 尺寸锁死（克隆源窗口 290 宽曾被外部覆盖回）
+        if (transform is RectTransform rt && rt.sizeDelta != new Vector2(WinWidth, WinHeight))
+            rt.sizeDelta = new Vector2(WinWidth, WinHeight);
         if (VFInput.escape && !VFInput.inputing)
         {
             VFInput.UseEscape();
@@ -273,7 +328,10 @@ public class ShieldPlannerWindow : ManualBehaviour
 
     private static void SetButtonEnabled(UIButton btn, bool on)
     {
+        // 双保险：UIButton 只管游戏内高亮/提示，点击由底层 Unity Button 分发——
+        // 必须 interactable=false 才能真正阻断（enabled=false 只是"假装禁用"）
         btn.enabled = on;
+        btn.button.interactable = on;
         var t = btn.transform.Find("button-text")?.GetComponent<Text>();
         if (t != null) t.color = on ? new Color(1f, 1f, 1f, 0.9f) : new Color(0.6f, 0.6f, 0.6f, 0.45f);
     }
@@ -290,6 +348,8 @@ public class Banner : MonoBehaviour
         var src = UIRoot.instance.uiGame.assemblerWindow.stateText;
         var txt = Instantiate(src);
         txt.gameObject.name = "sp-banner";
+        UIUtil.StripTextFx(txt.gameObject);   // 源文本自带辉光，发糊看不清
+        UIUtil.ApplyTextFont(txt, 26);
         txt.text = "";
         txt.fontSize = 26;
         txt.color = new Color(1f, 0.85f, 0.5f, 1f);

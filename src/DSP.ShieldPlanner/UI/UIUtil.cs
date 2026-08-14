@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Events;
 using UnityEngine.UI;
@@ -5,12 +6,38 @@ using UnityEngine.UI;
 namespace DSP.ShieldPlanner.UI;
 
 /// <summary>
-/// 游戏原生 UGUI 克隆工具：所有控件均克隆自 UIRoot 下游戏自带 UI
-/// （字体/皮肤/中文渲染全部与游戏一致，零外部资源依赖）。
-/// 方案借鉴 UXAssist（其借鉴自 LSTM：hetima/DSP_LSTM MyWindowCtl）。
+/// 游戏原生 UGUI 克隆工具：控件克隆自游戏自带 UI（字体/皮肤/中文渲染与游戏一致）。
+/// ⚠️ 2026-08-09 定案：克隆文字一律换微软雅黑动态字体（克隆源自带发光材质，清组件无效，
+/// 文字过曝发糊——用户实测三轮后改字体根治）；辉光残留组件（Shadow/Outline/PositionAsUV1）一并清除。
 /// </summary>
 public static class UIUtil
 {
+    private static readonly Dictionary<int, Font> FontCache = new();
+
+    /// <summary>微软雅黑动态字体（按字号缓存，Windows 系统字体，无辉光材质）。</summary>
+    internal static void ApplyTextFont(Text text, int fontSize)
+    {
+        if (!FontCache.TryGetValue(fontSize, out var font))
+        {
+            font = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", fontSize);
+            FontCache.Add(fontSize, font);
+        }
+        text.font = font;
+        text.material = font.material;
+    }
+
+    /// <summary>清除 GameObject 上所有 UGUI 文字特效（克隆的游戏控件自带辉光）。</summary>
+    internal static void StripTextFx(GameObject go)
+    {
+        if (go == null) return;
+        foreach (var fx in go.GetComponents<Shadow>())
+            Object.DestroyImmediate(fx);
+        foreach (var fx in go.GetComponents<Outline>())
+            Object.DestroyImmediate(fx);
+        foreach (var fx in go.GetComponents<PositionAsUV1>())
+            Object.DestroyImmediate(fx);
+    }
+
     /// <summary>左上角锚定布局（游戏 UI 常用坐标系：x 向右、y 向下）。</summary>
     public static RectTransform NormalizeTopLeft(Component cmp, float left, float top, Transform? parent = null)
     {
@@ -23,14 +50,16 @@ public static class UIUtil
         return rect;
     }
 
-    /// <summary>文本（克隆自制造台窗口状态文本，游戏原生字体）。</summary>
+    /// <summary>文本（克隆自制造台窗口状态文本 + 换微软雅黑清辉光）。</summary>
     public static Text AddText(float x, float y, RectTransform parent, string label, int fontSize = 14)
     {
         var src = UIRoot.instance.uiGame.assemblerWindow.stateText;
         var txt = Object.Instantiate(src);
         txt.gameObject.name = "sp-label";
+        StripTextFx(txt.gameObject);          // 源文本自带辉光，放大后发糊
+        ApplyTextFont(txt, fontSize);         // 换系统字体（材质级辉光根治）
         txt.text = label;
-        txt.color = new Color(1f, 1f, 1f, 0.6f);
+        txt.color = new Color(0.9f, 0.9f, 0.9f, 0.78f);
         txt.alignment = TextAnchor.MiddleLeft;
         txt.fontSize = fontSize;
         txt.rectTransform.sizeDelta = new Vector2(txt.preferredWidth + 8f, txt.preferredHeight + 8f);
@@ -38,7 +67,7 @@ public static class UIUtil
         return txt;
     }
 
-    /// <summary>按钮（克隆自统计面板 CPU 按钮）。</summary>
+    /// <summary>按钮（克隆自统计面板 CPU 按钮；文字换微软雅黑清辉光）。</summary>
     public static UIButton AddButton(float x, float y, float width, RectTransform parent, string text,
         int fontSize = 16, UnityAction? onClick = null)
     {
@@ -56,8 +85,12 @@ public static class UIUtil
         }
         if (t != null)
         {
+            StripTextFx(t.gameObject);        // 按钮文字自带阴影/描边，放大后发糊
+            ApplyTextFont(t, fontSize);
             t.text = text;
             t.fontSize = fontSize;
+            t.color = new Color(1f, 1f, 1f, 0.9f);
+            t.fontStyle = FontStyle.Normal;
         }
         btn.tips = new UIButton.TipSettings();
         btn.button.onClick.RemoveAllListeners();

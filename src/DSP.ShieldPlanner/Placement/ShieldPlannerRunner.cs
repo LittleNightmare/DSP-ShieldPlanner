@@ -38,6 +38,7 @@ public sealed class PlanSnapshot
 {
     public SVec3[] Blocked = System.Array.Empty<SVec3>();   // 禁点（单位向量）
     public SVec3[] InitialShields = System.Array.Empty<SVec3>();  // 已有护盾（单位向量，作为初始覆盖源）
+    public SVec3[] MeshVerts = System.Array.Empty<SVec3>();      // 游戏物理网格判定点（单位向量，2617 个——阶段 7 复验补洞用）
     public double Alpha;
     public bool FullShield;
     public double GridDeg;
@@ -67,14 +68,20 @@ public static class ShieldPlannerRunner
     {
         var planet = GameMain.localPlanet;
         var factory = planet?.factory;
-        if (factory == null)
+        if (factory == null || planet == null)
         {
             Plugin.Log.LogWarning("[ShieldPlanner] 未在星球上（无工厂），无法规划。");
             return null;
         }
 
+        // ⚠️ 防御性 clamp：cfg 可能被旧版滑条 bug 污染（0-100 原始值写入，如 BlockInflateDeg=53）→
+        // 候选 0 个。任何来源的异常值在此拦截（2026-08-09 用户实测候选 0 根因）。
+        double blockInflate = System.Math.Max(0.1, System.Math.Min(10.0, opt.BlockInflateDeg));
+        double gridDeg = System.Math.Max(0.5, System.Math.Min(2.0, opt.GridDeg));
+        int minBuildSize = System.Math.Max(1, System.Math.Min(10, opt.MinBuildSize));
+
         // 禁点：建筑（排除已有护盾）+ 可选矿脉
-        var blocked = new List<Vector3>(FactoryScanner.ScanBuildings(factory, opt.MinBuildSize,
+        var blocked = new List<Vector3>(FactoryScanner.ScanBuildings(factory, minBuildSize,
             new HashSet<int> { ShieldProtoId }));
         if (opt.BlockVeins)
         {
@@ -86,22 +93,30 @@ public static class ShieldPlannerRunner
         var existing = FactoryScanner.ScanExistingShields(factory, ShieldProtoId);
         blocked.AddRange(existing);
 
-        // 诊断：真实覆盖数据
+        // 诊断：真实覆盖数据（⚠️ 口径：填充度=充能进度，防御覆盖度=真实覆盖——必须分开打，
+        // 用户曾把"填充度 99.24%"误读为"覆盖 99.24%"）
         var atf = ShieldInfo.GetATField();
         double fill = ShieldInfo.GetGlobeFillRatio(atf);
+        double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(atf);
         double? estAlpha = ShieldInfo.EstimateAlpha(atf);
-        Plugin.Log.LogInfo($"[ShieldPlanner] 诊断：已有护盾 {existing.Count} 个，官方覆盖% {fill * 100:F3}%，" +
-                           $"反推单塔 α ≈ {(estAlpha.HasValue ? estAlpha.Value.ToString("F2") : "数据不足")}°");
+        Plugin.Log.LogInfo($"[ShieldPlanner] 诊断：已有护盾 {existing.Count} 个，全球填充度 {fill * 100:F2}%（充能）" +
+                           $"，防御覆盖度 {cov * 100:F2}%" +
+                           $"（反推单塔 α ≈ {(estAlpha.HasValue ? estAlpha.Value.ToString("F2") : "数据不足")}°）");
 
         // 满盾 α：物理网格在场高度判定 → α = 2·asin((R+60.8)/(4R))（0.10.34+ 反编译 kFieldAltitude=60.8
         // + 社区实测校准：20 盾十二面体(37.33°) 100%、8 盾 51.39% 均吻合 α≈38°（400m 星球））
-        double alpha = opt.AlphaDeg ?? (opt.FullShield ? ComputeFullAlpha() : 52.0);
+        // ⚠️ 2026-08-09 修复：必须传 planet.realRadius（此前无参调用恒用 R=200——sf=0.895 的星球
+        // 实际半径 ~179 → α 应为 ~39° 而非 38.05°——求解 α 偏小 → 游戏 globeFillRatio 口径有真洞
+        // （用户实测 21 盾 99.24% + 渲染缺块））
+        double alpha = opt.AlphaDeg ?? (opt.FullShield ? ComputeFullAlpha(planet) : 52.0);
+        Plugin.Log.LogInfo($"[ShieldPlanner] 星球 realRadius={planet.realRadius:F1}m（sf={planet.scale:F3}），" +
+                           $"求解 α={alpha:F2}°");
         var snap = new PlanSnapshot
         {
             Alpha = alpha,
             FullShield = opt.FullShield,
-            GridDeg = opt.GridDeg,
-            BlockInflateDeg = opt.BlockInflateDeg,
+            GridDeg = gridDeg,
+            BlockInflateDeg = blockInflate,
             BuildingBlockCount = blocked.Count - (opt.BlockVeins ? FactoryScanner.ScanVeins(factory).Count : 0),
             VeinBlockCount = opt.BlockVeins ? FactoryScanner.ScanVeins(factory).Count : 0,
             ExistingShieldCount = existing.Count,
@@ -118,6 +133,19 @@ public static class ShieldPlannerRunner
         for (int i = 0; i < existing.Count; i++)
             ex[i] = new SVec3(existing[i].x, existing[i].y, existing[i].z);
         snap.InitialShields = ex;
+        // 游戏物理网格判定点（护盾覆盖的官方判定顶点，模长 0.5 → 归一化到单位球）——
+        // 阶段 7 用它复验补洞：求解器数学口径 100% ≠ 游戏网格 100%（母星 23 盾 99.8798% = 3 个网格顶点未覆盖）
+        if (atf?.physicsMeshVertsOriginal != null)
+        {
+            var mv = atf.physicsMeshVertsOriginal;
+            var mesh = new SVec3[mv.Length];
+            for (int i = 0; i < mv.Length; i++)
+            {
+                var v = mv[i].normalized;
+                mesh[i] = new SVec3(v.x, v.y, v.z);
+            }
+            snap.MeshVerts = mesh;
+        }
         return snap;
     }
 
@@ -125,6 +153,11 @@ public static class ShieldPlannerRunner
     /// 满盾覆盖角半径（度）：α = 2·asin((R + 60.8) / (4R))。
     /// 依据：shader 归一化距离 dist/(0.5·R_mesh·w) 覆盖边界 + kFieldAltitude=60.8 物理场高度
     /// （PlanetATField 反编译 0.10.34+）；社区实测（20盾100%、8盾51.39%）校准一致。
+    /// </summary>
+    /// ⚠️ 2026-08-09 校准回退：0.9054 因子（34.45°）取消——网上社区实测（DSP Wiki/Steam）：
+    /// 20 盾正十二面体布局在 400m 星球可达 99.98%（加 1-2 盾 100%），星球仅 400m/1600m 两种。
+    /// 用户 21 盾仅 99.237% 说明问题在布局质量（Fibonacci 网格种子≠精确十二面体 + 吸附偏差），
+    /// 不在 α。α=38.05（R=200）保持几何公式，布局改进见种子生成（精确十二面体候选）。
     /// </summary>
     public static double ComputeFullAlpha(PlanetData? planet = null)
     {
@@ -161,25 +194,189 @@ public static class ShieldPlannerRunner
         return pid;
     }
 
-    /// <summary>后台线程：纯算法求解（不触碰任何 Unity API）。返回新护盾方向（单位向量）。</summary>
+    /// <summary>后台线程：纯算法求解（不触碰任何 Unity API）。返回新护盾方向（单位向量）。
+    /// ⚠️ 2026-08-09 双方案：A=极限（当前 α，最少盾，理论 100%，游戏口径受地形/约束影响可能 99.x%）；
+    /// B=100% 保证（方案 A 布局 + 补 2 个覆盖冗余最低点——社区经验 20+1-2 盾即游戏口径 100%，
+    /// 重跑小 α 会把 12 个面心洞全暴露 → 32 盾过度冗余，2026-08-09 用户质疑后修正）。
+    /// F10/F11 默认放置方案 B；方案 A 数字打进日志对比。</summary>
     public static List<SVec3> Compute(PlanSnapshot snap)
     {
         var samples = SphereMath.FibSphere(20000);
+        // ⚠️ 2026-08-09 用户定案：求解时必须纳入游戏物理网格判定点（2617 个）——
+        // 游戏"覆盖%"按这些顶点判定；事后补洞是治标，求解采样含游戏网格 →
+        // 求解器补到"数学采样 + 游戏网格"双口径都 100% 才停（母星 23 盾 99.8798% 的根因在此）
+        if (snap.MeshVerts.Length > 0)
+        {
+            var all = new SVec3[samples.Length + snap.MeshVerts.Length];
+            System.Array.Copy(samples, all, samples.Length);
+            System.Array.Copy(snap.MeshVerts, 0, all, samples.Length, snap.MeshVerts.Length);
+            samples = all;
+        }
         var candidates = SphereCoverSolver.BuildCandidates(snap.GridDeg, snap.Blocked, snap.BlockInflateDeg);
-        Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个，后台求解中…");
-        var result = SphereCoverSolver.Solve(candidates, samples, snap.Alpha,
+        Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个（判定采样 {samples.Length} 点，含游戏网格 {snap.MeshVerts.Length}），后台求解中…");
+
+        // 方案 A：极限（当前 α，最少盾——判定含游戏网格 → 数学+网格双口径 100%）
+        var resultA = SphereCoverSolver.Solve(candidates, samples, snap.Alpha,
             snap.FullShield ? "20" : "7", 8.0, snap.InitialShields);
-        double verify = SphereCoverSolver.Verify(result.ChosenDirs.ToArray(), snap.Alpha, 41000);
-        Plugin.Log.LogInfo($"[ShieldPlanner] 求解完成：新增 {result.Chosen.Count} 个护盾，" +
-                           $"覆盖 {result.Coverage * 100:F2}%，独立复验 {verify * 100:F4}%");
-        return result.ChosenDirs;
+        var comboA = new List<SVec3>(resultA.ChosenDirs);
+        comboA.AddRange(snap.InitialShields);
+        double verifyA = SphereCoverSolver.Verify(comboA.ToArray(), snap.Alpha, 41000);
+
+        // 方案 B：100% 保证 = 方案 A + 动态补冗余（游戏网格覆盖余量 <2° 的薄弱顶点，每簇补 1 个——
+        // 数量由薄弱顶点数决定，非写死；上限 6 防极端。社区共识：99.98% 加 1-2 塔即 100%；
+        // 母星约束场景 99.89% 需要 3 个，且要补在网格薄弱点而非"离盾最远"）
+        var resultB = new CoverResult
+        {
+            Chosen = new List<int>(resultA.Chosen),
+            ChosenDirs = new List<SVec3>(resultA.ChosenDirs),
+            Coverage = resultA.Coverage,
+            DebugHoles = resultA.DebugHoles,
+        };
+        var extras = FindWeakestMeshPoints(candidates, resultB.ChosenDirs, snap, 6, 2.0);
+        if (extras.Count > 0)
+            resultB.ChosenDirs.AddRange(extras);
+        var comboB = new List<SVec3>(resultB.ChosenDirs);
+        comboB.AddRange(snap.InitialShields);
+        double verifyB = SphereCoverSolver.Verify(comboB.ToArray(), snap.Alpha, 41000);
+
+        // 游戏网格口径复验（两个方案都打——用户看游戏面板就是这个口径）
+        double meshCovA = MeshCoverage(comboA.ToArray(), snap);
+        double meshCovB = MeshCoverage(comboB.ToArray(), snap);
+
+        Plugin.Log.LogInfo($"[ShieldPlanner] 方案对比：A（极限，α={snap.Alpha:F1}°）→ {comboA.Count - snap.InitialShields.Length} 盾，" +
+                           $"数学复验 {verifyA * 100:F4}% / 游戏网格 {meshCovA * 100:F2}%；" +
+                           $"B（100%保证，+{extras.Count} 冗余）→ {comboB.Count - snap.InitialShields.Length} 盾，" +
+                           $"数学复验 {verifyB * 100:F4}% / 游戏网格 {meshCovB * 100:F2}%。默认放置方案 B");
+
+        // ⚠️ OpenCode 审查 P0-②：独立复验必须包含已有盾（组合覆盖）——之前只验新盾，
+        // 日志 99.9951% 是"新盾单独覆盖"，与用户看到的官方覆盖%不是同一口径
+        Plugin.Log.LogInfo($"[ShieldPlanner] 求解完成（方案B）：新增 {resultB.ChosenDirs.Count} 个护盾，" +
+                           $"覆盖 {resultB.Coverage * 100:F2}%，独立复验（含已有盾）{verifyB * 100:F4}%");
+        if (resultB.DebugHoles.Length > 0)
+        {
+            var sb = new System.Text.StringBuilder();
+            int show = System.Math.Min(resultB.DebugHoles.Length, 5);
+            for (int i = 0; i < show; i++)
+            {
+                var h = resultB.DebugHoles[i];
+                double lat = System.Math.Asin(System.Math.Max(-1, System.Math.Min(1, h.Y / h.Length()))) * 180 / System.Math.PI;
+                double lon = System.Math.Atan2(h.X, -h.Z) * 180 / System.Math.PI;   // 游戏经纬约定
+                sb.Append($"({lat:F2}°,{lon:F2}°) ");
+            }
+            Plugin.Log.LogWarning($"[ShieldPlanner] 有 {resultB.DebugHoles.Length} 个微小洞未补（41000 采样口径，位置如: {sb}）" +
+                                  "——洞在禁点区（建筑/已有盾边缘）时物理上无法放置，属已知限制");
+        }
+        return resultB.ChosenDirs;
     }
 
-    /// <summary>主线程：吸附到游戏格点 + 日志 + 可选放置。</summary>
-    public static void Finalize(PlanetData planet, List<SVec3> dirs, bool place)
+    /// <summary>找覆盖冗余最低的候选点（离所有已选盾+已有盾最远的位置）——方案 B 补冗余用。</summary>
+    private static List<SVec3> FindLowestCoveragePoints(SVec3[] candidates, List<SVec3> chosen,
+        SVec3[] initialShields, int count)
+    {
+        var ranked = new List<(double dist, SVec3 dir)>();
+        foreach (var c in candidates)
+        {
+            double min = double.MaxValue;
+            foreach (var d in chosen)
+            {
+                double ang = SphereMath.AngleDeg(c, d);
+                if (ang < min) min = ang;
+            }
+            foreach (var d in initialShields)
+            {
+                double ang = SphereMath.AngleDeg(c, d);
+                if (ang < min) min = ang;
+            }
+            if (min > 1e-6) ranked.Add((min, c));
+        }
+        ranked.Sort((a, b) => b.dist.CompareTo(a.dist));
+        var result = new List<SVec3>();
+        for (int i = 0; i < count && i < ranked.Count; i++)
+            result.Add(ranked[i].dir);
+        return result;
+    }
+
+    /// <summary>找"游戏网格覆盖余量不足"的顶点附近候选点（方案 B 动态补冗余用）——
+    /// 游戏判定是高度场（融合球壳 >5m），网格顶点余量最小的位置 = 游戏最薄弱处。
+    /// 余量 &lt; marginDeg 的顶点逐个补（距已补点 &lt;α 的薄弱点合并为同一簇——数量动态，上限 maxCount）。</summary>
+    private static List<SVec3> FindWeakestMeshPoints(SVec3[] candidates, List<SVec3> dirs,
+        PlanSnapshot snap, int maxCount, double marginDeg)
+    {
+        if (snap.MeshVerts.Length == 0)
+            return FindLowestCoveragePoints(candidates, dirs, snap.InitialShields, maxCount);
+        // 每个网格顶点：到最近盾的角距 → 覆盖余量 = α - min（越小越薄弱）
+        var weakest = new List<(double margin, SVec3 vert)>();
+        foreach (var m in snap.MeshVerts)
+        {
+            double min = double.MaxValue;
+            foreach (var d in dirs)
+            {
+                double a = SphereMath.AngleDeg(m, d);
+                if (a < min) min = a;
+            }
+            foreach (var d in snap.InitialShields)
+            {
+                double a = SphereMath.AngleDeg(m, d);
+                if (a < min) min = a;
+            }
+            double margin = snap.Alpha - min;
+            if (min < snap.Alpha && margin < marginDeg) weakest.Add((margin, m));   // 已覆盖但余量不足
+        }
+        weakest.Sort((a, b) => a.margin.CompareTo(b.margin));   // 余量最小在前
+        var result = new List<SVec3>();
+        var candBucket = new SphereBucketIndex(candidates, 32);
+        foreach (var w in weakest)
+        {
+            if (result.Count >= maxCount) break;
+            // 距已补点 <α 的薄弱顶点视为同一簇（一个补盾即可覆盖），跳过
+            bool sameCluster = false;
+            foreach (var r in result)
+            {
+                if (SphereMath.AngleDeg(r, w.vert) < snap.Alpha) { sameCluster = true; break; }
+            }
+            if (sameCluster) continue;
+            SVec3? best = null;
+            double bestDist = double.MaxValue;
+            foreach (int idx in candBucket.Query(w.vert, snap.Alpha))
+            {
+                var c = candidates[idx];
+                bool tooClose = false;
+                foreach (var d in dirs)
+                {
+                    if (SphereMath.AngleDeg(c, d) < 2.0) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                double dg = SphereMath.AngleDeg(c, w.vert);
+                if (dg < bestDist) { bestDist = dg; best = c; }
+            }
+            if (best != null) result.Add(best.Value);
+        }
+        return result;
+    }
+
+    /// <summary>游戏物理网格判定点覆盖率（0..1）——与游戏面板"覆盖%"同口径（2617 判定顶点）。</summary>
+    private static double MeshCoverage(SVec3[] dirs, PlanSnapshot snap)
+    {
+        if (snap.MeshVerts.Length == 0 || dirs.Length == 0) return 0.0;
+        int covered = 0;
+        foreach (var m in snap.MeshVerts)
+        {
+            bool ok = false;
+            foreach (var d in dirs)
+            {
+                if (SphereMath.AngleDeg(m, d) <= snap.Alpha) { ok = true; break; }
+            }
+            if (ok) covered++;
+        }
+        return (double)covered / snap.MeshVerts.Length;
+    }
+
+    /// <summary>主线程：吸附到游戏格点 + 日志 + 可选放置。返回成功/失败计数（完成提示用）。</summary>
+    public static void Finalize(PlanetData planet, List<SVec3> dirs, bool place, out int ok, out int fail)
     {
         var factory = planet.factory;
-        int ok = 0, fail = 0;
+        ok = 0;
+        fail = 0;
         for (int i = 0; i < dirs.Count; i++)
         {
             var dir = new UnityEngine.Vector3(dirs[i].X, dirs[i].Y, dirs[i].Z);
@@ -204,10 +401,11 @@ public static class ShieldPlannerRunner
         }
         if (place)
         {
-            // 代拍闭环：放置后读官方覆盖%（充能完成后才是最终值，此处为即时值）
+            // 代拍闭环：读防御覆盖度（⚠️ 口径：此前误读填充度=充能进度，用户把"填充度 99.24%"当覆盖——已修正）
             double fill = ShieldInfo.GetGlobeFillRatio(ShieldInfo.GetATField());
-            Plugin.Log.LogInfo($"[ShieldPlanner] 代拍完成：成功 {ok}，失败 {fail} | 官方覆盖% {fill * 100:F2}% " +
-                               $"(未充能完成则偏低，Ctrl+Shift+F12 可读最终值)");
+            double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(ShieldInfo.GetATField());
+            Plugin.Log.LogInfo($"[ShieldPlanner] 代拍完成：成功 {ok}，失败 {fail} | " +
+                               $"防御覆盖度 {cov * 100:F2}%（全球填充度 {fill * 100:F2}% 充能中，F12 可看最终）");
         }
         else
             Plugin.Log.LogInfo($"[ShieldPlanner] 计划 {dirs.Count} 个护盾（坐标见上）");

@@ -89,8 +89,17 @@ class Program
             Console.WriteLine($"  [场景11] 输出 {res.ChosenDirs.Count} 点，纬度带分布: " +
                 string.Join(" ", bands.ConvertAll(k => $"{k}°:{latCounts[k]}")));
             // 理想：0/±20.9/±58.9 纬圈 → 分布应含 -60..-50, -30..-20, -10..10, 20..30, 50..60
-            Check("补洞分布合理", res.ChosenDirs.Count == 20 && latCounts.Keys.Count >= 4,
-                $"带数={latCounts.Keys.Count}");
+            // ⚠️ 2026-08-09 行为变更①：种子被已有盾覆盖（<α）即跳过 → 已有 2 盾省 2（20→18）；
+            //    行为变更②：已有盾场景密集采样（41000）收尾补洞 → 18→19（补 1 个微小洞，复验 100%）
+            // ⚠️ OpenCode 审查 P0-③：组合覆盖复验（已有盾 + 新盾）必须 100%——之前只验新盾
+            // ⚠️ 2026-08-09 P0-① 修复后新增数 19→21：贪心/删除测试尊重已有盾覆盖（不再重叠加点），
+            // 阶段 6 补洞基于组合口径补到 100% → 21 新 + 2 已有 = 23 点组合复验 100.0000%
+            var combo = new List<SVec3>(res.ChosenDirs);
+            combo.AddRange(ex);
+            double comboVerify = SphereCoverSolver.Verify(combo.ToArray(), 38.05, 41000);
+            Check("补洞分布合理", res.ChosenDirs.Count == 21 && comboVerify >= 0.9999
+                && latCounts.Keys.Count >= 4,
+                $"新增={res.ChosenDirs.Count} 组合复验={comboVerify * 100:F4}% 带数={latCounts.Keys.Count}");
         }
 
         // 场景 12：映射自洽验证——求解输出点 → (area,offx,offy) → 反推经纬度，误差须 <0.3°
@@ -145,7 +154,11 @@ class Program
         var samples = SphereMath.FibSphere(20000);
         var candidates = SphereCoverSolver.BuildCandidates(1.0, blocked ?? Array.Empty<SVec3>(), 1.5);
         var result = SphereCoverSolver.Solve(candidates, samples, alpha, seed, 8.0, initialDirs);
-        double verify = SphereCoverSolver.Verify(result.ChosenDirs.ToArray(), alpha, 41000);
+        // ⚠️ OpenCode 审查 P0-②/③：独立复验必须包含已有盾（组合覆盖）——只验新盾会误判
+        //（修复 P0-① 后新盾不再与已有盾重叠，新盾单独覆盖必然偏低）
+        var comboDirs = new List<SVec3>(result.ChosenDirs);
+        if (initialDirs != null) comboDirs.AddRange(initialDirs);
+        double verify = SphereCoverSolver.Verify(comboDirs.ToArray(), alpha, 41000);
         // 已知限制：优化网格 100%，独立网格可能有亚网格级微小洞（面中心洞，V2 协同优化目标），
         // 故独立复验标准放宽到 99.9%。
         Check(name,

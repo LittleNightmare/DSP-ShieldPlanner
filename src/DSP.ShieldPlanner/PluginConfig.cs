@@ -31,8 +31,7 @@ public static class PluginConfig
     // —— 蓝图与放置 ——
     /// <summary>蓝图自带地基（全球蓝图下游戏机制不兼容，恒降级为 false，见 TODO）。</summary>
     public static ConfigEntry<bool> BlueprintReform = null!;
-    /// <summary>F10 代拍后延迟自动验证（读官方覆盖%）。</summary>
-    public static ConfigEntry<bool> AutoVerify = null!;
+    // 已移除 AutoVerify（F10 代拍后自动验证覆盖%）：护盾需充能，即时覆盖%无意义——用户实测定案改为完成提示横幅。
 
     public static void Init(ConfigFile config)
     {
@@ -47,6 +46,5 @@ public static class PluginConfig
         GridDeg = config.Bind("Block", "GridDeg", 1.0f, "候选网格间隔（度）");
 
         BlueprintReform = config.Bind("Blueprint", "BlueprintReform", false, "蓝图自带地基（全球蓝图下不兼容，自动降级）");
-        AutoVerify = config.Bind("Place", "AutoVerify", true, "F10 代拍后延迟自动验证覆盖%");
     }
 }

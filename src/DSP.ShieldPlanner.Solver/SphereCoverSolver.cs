@@ -15,6 +15,9 @@ public sealed class CoverResult
     public List<SVec3> ChosenDirs = new();
     /// <summary>调试：因与已有护盾过近而跳过的种子数。</summary>
     public int DebugSkippedSeeds;
+
+    /// <summary>调试：密集采样收尾后仍未覆盖的洞（41000 采样点方向；诊断洞在禁点区还是算法洞）。</summary>
+    public SVec3[] DebugHoles = System.Array.Empty<SVec3>();
 }
 
 /// <summary>
@@ -55,11 +58,12 @@ public static class SphereCoverSolver
         for (int j = 0; j < uncovered.Length; j++) uncovered[j] = true;
         var chosen = new List<int>();
         var nCov = new bool[samples.Length];
+        SphereBucketIndex? initBucket = null;   // 阶段 0 建桶；阶段 3 同步时还要用（已有盾覆盖不能丢）
 
         // ---- 阶段 0：初始覆盖源（已有护盾）----
         if (initialDirs != null && initialDirs.Length > 0)
         {
-            var initBucket = new SphereBucketIndex(samples, 16);
+            initBucket = new SphereBucketIndex(samples, 16);
             foreach (var dir in initialDirs)
             {
                 foreach (int j in initBucket.Query(dir, alphaDeg))
@@ -91,12 +95,14 @@ public static class SphereCoverSolver
                 _ => throw new ArgumentException($"未知种子布局: {seedName}"),
             };
             var candBucket = new SphereBucketIndex(candidates, 3);
-            // 种子与已有护盾过近（<5°）→ 跳过（该位置已有覆盖源，不重复选点）
+            // 种子被已有护盾覆盖（距离 < α，该区域覆盖已由已有盾提供）→ 跳过，不重复选点。
+            // ⚠️ 历史教训：曾用 <5° 位置重合判定，已有盾覆盖（19%~38% 球面）转化不成新盾数量节省——
+            // 用户实测质疑后改为覆盖判定（2026-08-09）：已有 1 盾应至少省 1 个新盾。
             var seedBucket = initialDirs != null && initialDirs.Length > 0
                 ? new SphereBucketIndex(initialDirs, 16) : null;
             foreach (var s in seeds)
             {
-                bool nearExisting = seedBucket != null && seedBucket.Query(s, 5.0).Count > 0;
+                bool nearExisting = seedBucket != null && seedBucket.Query(s, alphaDeg).Count > 0;
                 if (nearExisting) { skippedSeeds++; continue; }
                 // 最近候选（吸附）
                 int best = -1;
@@ -176,7 +182,8 @@ public static class SphereCoverSolver
             }
         }
 
-        // 同步 uncovered
+        // 同步 uncovered（⚠️ OpenCode 审查 P0-①：必须把已有盾覆盖（阶段 0 标记）合并回去——
+        // 否则贪心/删除测试只认新盾，会在已有盾覆盖区重复加点/误删）
         for (int j = 0; j < uncovered.Length; j++) uncovered[j] = true;
         Array.Clear(nCov, 0, nCov.Length);
         foreach (int c in chosen)
@@ -185,6 +192,13 @@ public static class SphereCoverSolver
             for (int j = 0; j < m.Length; j++)
                 if (m[j]) { nCov[j] = true; uncovered[j] = false; }
         }
+        if (initialDirs != null && initialDirs.Length > 0 && initBucket != null)
+            foreach (var dir in initialDirs)
+                foreach (int j in initBucket.Query(dir, alphaDeg))
+                {
+                    nCov[j] = true;
+                    uncovered[j] = false;
+                }
 
         // ---- 阶段 4：贪心补漏（活跃候选池）----
         var active = new List<int>();
@@ -242,8 +256,57 @@ public static class SphereCoverSolver
             }
         }
 
+        // ---- 阶段 6：密集采样收尾补洞（仅已有盾场景）----
+        var result = new CoverResult();   // 提前声明（阶段 6 要写 DebugHoles）
+        // 求解覆盖判定用 samples（20000 点），独立复验 41000 点更密——省盾场景（种子跳过+替代）
+        // 分布偏离理想布局时，20000 判定"已覆盖"但 41000 下有微小洞（用户实测 99.99%）。
+        // 此处用 41000 点复验口径补洞到 100%。反向查询（从未覆盖点找候选），开销毫秒级。
+        // ⚠️ 仅 initialDirs 非空时启用：无已有盾场景（黄金 20 盾 100%、30° 测试 99.96% 已达标）
+        // 不强制补洞，避免盾数暴涨（回归基线稳定）。
+        if (initialDirs != null && initialDirs.Length > 0)
+        {
+            var fine = SphereMath.FibSphere(41000);
+            var fineBucket = new SphereBucketIndex(fine, 8);
+            var fineCov = new bool[fine.Length];
+            if (initialDirs != null)
+                foreach (var dir in initialDirs)
+                    foreach (int j in fineBucket.Query(dir, alphaDeg)) fineCov[j] = true;
+            foreach (int c in chosen)
+                foreach (int j in fineBucket.Query(candidates[c], alphaDeg)) fineCov[j] = true;
+
+            var fineCand = new SphereBucketIndex(candidates, 8);
+            while (true)
+            {
+                // 收集所有未覆盖点（全局扫描——原实现只查第一个洞，洞在禁点区时直接放弃，
+                // 后续洞也不补了（用户实测 99.9951%））
+                var holes = new List<int>();
+                for (int j = 0; j < fineCov.Length; j++)
+                    if (!fineCov[j]) holes.Add(j);
+                if (holes.Count == 0) break;
+                int best = -1, bestGain = 0;
+                foreach (int hole in holes)
+                {
+                    foreach (int c in fineCand.Query(fine[hole], alphaDeg))
+                    {
+                        if (chosen.Contains(c)) continue;
+                        int g = 0;
+                        foreach (int j in fineBucket.Query(candidates[c], alphaDeg))
+                            if (!fineCov[j]) g++;
+                        if (g > bestGain) { bestGain = g; best = c; }
+                    }
+                }
+                if (best < 0 || bestGain == 0) break;   // 无候选可补（洞全在禁点区，物理上无法放置）
+                chosen.Add(best);
+                foreach (int j in fineBucket.Query(candidates[best], alphaDeg)) fineCov[j] = true;
+            }
+            // 记录仍未覆盖的洞（诊断：Runner 日志打印经纬度，定位是禁点区洞还是算法洞）
+            var holes2 = new List<SVec3>();
+            for (int j = 0; j < fineCov.Length; j++)
+                if (!fineCov[j]) holes2.Add(fine[j]);
+            result.DebugHoles = holes2.ToArray();
+        }
+
         // ---- 结果 ----
-        var result = new CoverResult();
         result.DebugSkippedSeeds = skippedSeeds;
         int covered = 0;
         foreach (int c in chosen)
