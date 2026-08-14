@@ -83,7 +83,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     private const float WinHeight = 620f;
 
     private Text _statusText = null!;
-    private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
+    private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!, _diagBtn = null!;
     private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _reformCb = null!;
     private MySlider _alphaSlider = null!, _minSizeSlider = null!, _veinInflateSlider = null!, _blockInflateSlider = null!, _gridSlider = null!;
 
@@ -230,13 +230,14 @@ public class ShieldPlannerWindow : ManualBehaviour
         _reformCb = MyCheckBox.CreateCheckBox(30f, 440f, root, "蓝图自带地基（全球蓝图机制不兼容，自动降级）");
 
         // —— 动作按钮（求解中禁用）——
-        _planBtn = UIUtil.AddButton(30f, 504f, 140f, root, "计划 (F9)", 18, () => Plugin.TryTrigger(false, false));
-        _placeBtn = UIUtil.AddButton(186f, 504f, 140f, root, "代拍 (F10)", 18, () => Plugin.TryTrigger(true, false));
-        _blueprintBtn = UIUtil.AddButton(342f, 504f, 140f, root, "蓝图 (F11)", 18, () => Plugin.TryTrigger(false, true));
+        _planBtn = UIUtil.AddButton(30f, 504f, 140f, root, "计划", 18, () => Plugin.TryTrigger(false, false));
+        _placeBtn = UIUtil.AddButton(180f, 504f, 140f, root, "代拍", 18, () => Plugin.TryTrigger(true, false));
+        _blueprintBtn = UIUtil.AddButton(330f, 504f, 140f, root, "蓝图", 18, () => Plugin.TryTrigger(false, true));
+        _diagBtn = UIUtil.AddButton(480f, 504f, 140f, root, "诊断", 18, () => Plugin.RunDiagnostic());
 
         // —— 底部热键提示 ——
         UIUtil.AddText(30f, 560f, root,
-            "热键：Ctrl+Shift+F8 面板 · F9 计划 / F10 代拍 / F11 蓝图 / F12 诊断 | 求解中按钮禁用", 14);
+            "F8 面板（默认）· 计划/代拍/蓝图/诊断用面板按钮 · F9~F12 默认不绑定（cfg 可绑）| 求解中禁用", 14);
 
         LoadFromConfig();
         RefreshState();
@@ -316,6 +317,7 @@ public class ShieldPlannerWindow : ManualBehaviour
             SetButtonEnabled(_planBtn, false);
             SetButtonEnabled(_placeBtn, false);
             SetButtonEnabled(_blueprintBtn, false);
+            SetButtonEnabled(_diagBtn, false);
         }
         else
         {
@@ -323,6 +325,7 @@ public class ShieldPlannerWindow : ManualBehaviour
             SetButtonEnabled(_planBtn, true);
             SetButtonEnabled(_placeBtn, true);
             SetButtonEnabled(_blueprintBtn, true);
+            SetButtonEnabled(_diagBtn, true);
         }
     }
 

@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using UnityEngine;
 
 namespace DSP.ShieldPlanner;
 
@@ -33,6 +34,18 @@ public static class PluginConfig
     public static ConfigEntry<bool> BlueprintReform = null!;
     // 已移除 AutoVerify（F10 代拍后自动验证覆盖%）：护盾需充能，即时覆盖%无意义——用户实测定案改为完成提示横幅。
 
+    // —— 快捷键（默认只绑 F8 面板；F9/F10/F11/F12 默认不绑定，按需在 cfg [Hotkeys] 里绑定）——
+    /// <summary>打开/关闭设置面板（默认 Ctrl+Shift+F8，唯一默认绑定——其余功能都靠面板按钮）。</summary>
+    public static ConfigEntry<KeyboardShortcut> HotkeyTogglePanel = null!;
+    /// <summary>只计算计划（默认不绑定）。</summary>
+    public static ConfigEntry<KeyboardShortcut> HotkeyPlan = null!;
+    /// <summary>计算并代拍（默认不绑定）。</summary>
+    public static ConfigEntry<KeyboardShortcut> HotkeyPlace = null!;
+    /// <summary>计算并生成全球蓝图（默认不绑定）。</summary>
+    public static ConfigEntry<KeyboardShortcut> HotkeyBlueprint = null!;
+    /// <summary>实测诊断（默认不绑定）。</summary>
+    public static ConfigEntry<KeyboardShortcut> HotkeyDiagnostic = null!;
+
     public static void Init(ConfigFile config)
     {
         FullShield = config.Bind("Shield", "FullShield", true, "满盾 100%（true）或防降落 7 盾（false）");
@@ -46,5 +59,21 @@ public static class PluginConfig
         GridDeg = config.Bind("Block", "GridDeg", 1.0f, "候选网格间隔（度）");
 
         BlueprintReform = config.Bind("Blueprint", "BlueprintReform", false, "蓝图自带地基（全球蓝图下不兼容，自动降级）");
+
+        HotkeyTogglePanel = config.Bind("Hotkeys", "TogglePanel",
+            new KeyboardShortcut(KeyCode.F8, KeyCode.LeftControl, KeyCode.LeftShift),
+            "打开/关闭设置面板（默认 Ctrl+Shift+F8；唯一默认绑定，其余功能用面板按钮或自行绑定）");
+        HotkeyPlan = config.Bind("Hotkeys", "Plan",
+            KeyboardShortcut.Empty,
+            "只计算计划（默认不绑定；格式如 LeftControl + LeftShift + F9，留空=不绑定）");
+        HotkeyPlace = config.Bind("Hotkeys", "Place",
+            KeyboardShortcut.Empty,
+            "计算并代拍（默认不绑定；格式如 LeftControl + LeftShift + F10）");
+        HotkeyBlueprint = config.Bind("Hotkeys", "Blueprint",
+            KeyboardShortcut.Empty,
+            "计算并生成全球蓝图（默认不绑定；格式如 LeftControl + LeftShift + F11）");
+        HotkeyDiagnostic = config.Bind("Hotkeys", "Diagnostic",
+            KeyboardShortcut.Empty,
+            "实测诊断（默认不绑定；格式如 LeftControl + LeftShift + F12）");
     }
 }

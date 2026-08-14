@@ -20,7 +20,7 @@ namespace DSP.ShieldPlanner.Placement;
 ///    自带地基触发"被子回归线分割"。
 /// 4. 已知机制限制（游戏设计如此，非 bug，详见 TODO.md）：
 ///    a. 多 area 蓝图锚点=光标，布局相对光标展开 → 经度相位跟随光标，无法绝对定位。
-///       补洞（星球已有护盾）场景请用 Ctrl+Shift+F10 代拍；F11 仅用于全新铺设。
+///       补洞（星球已有护盾）场景请用面板「代拍」按钮；「蓝图」按钮仅用于全新铺设。
 ///    b. 旋转（R）或光标高纬 → GenerateAreaGratBoxByBPData 报"蓝图子区域被分割"。
 ///       正确姿势：光标放赤道（0° 纬线）附近 + 保持 0° 旋转（社区全球蓝图同样）。
 ///    c. 自带地基（reformData.rects）与多 area 蓝图不兼容（rect 必跨经度格数变化线
@@ -49,7 +49,7 @@ public static class BlueprintBuilder
         var bp = BlueprintData.CreateNew();
         bp.shortDesc = $"护盾×{dirs.Count} (DSP ShieldPlanner)";
         bp.author = "DSP ShieldPlanner";
-        bp.desc = "自动生成：全球护盾放置。Ctrl+Shift+F11 由 DSP ShieldPlanner 生成";
+        bp.desc = "自动生成：全球护盾放置（DSP ShieldPlanner）";
         bp.icon0 = 3008;
         bp.layout = EIconLayout.OneIcon;
         // 结构照抄社区"全球20盾+信号塔"（0.10.29 校准）：7 area 纬度分层 + 单光标粘贴
