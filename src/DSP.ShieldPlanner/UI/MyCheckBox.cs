@@ -1,73 +1,82 @@
+using System;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace DSP.ShieldPlanner.UI;
 
-/// <summary>
-/// 游戏原生风格复选框（克隆自建造菜单 uxFacilityCheck，借鉴 UXAssist MyCheckBox）。
-/// </summary>
+/// <summary>纯代码自建复选框。
+/// ⚠️ 历史教训：克隆 uxFacilityCheck（建造菜单设施筛选器开关）会带出"设置筛选器"标签/齿轮/tips 残留——
+/// 三轮清理未净，2026-08-09 定案改为纯代码构建，视觉与功能等效。</summary>
 public class MyCheckBox : MonoBehaviour
 {
+    private const float BoxSize = 22f;
+    private const float CheckInset = 4f;
+    private const float LabelGap = 6f;
+
     public RectTransform rectTrans = null!;
-    public UIButton uiButton = null!;
     public Image checkImage = null!;
     public Text labelText = null!;
-    private bool _checked;
+    public event Action? OnClicked;
 
-    private static GameObject _baseObject = null!;
+    private Button _button = null!;
+    private Image _boxImage = null!;
+    private bool _checked;
 
     private static readonly Color BoxColor = new(1f, 1f, 1f, 100f / 255f);
     private static readonly Color CheckColor = new(1f, 1f, 1f, 1f);
     private static readonly Color TextColor = new(178f / 255f, 178f / 255f, 178f / 255f, 168f / 255f);
+    private static readonly Color DimColor = new(0.5f, 0.5f, 0.5f, 0.5f);
 
-    public static void InitBaseObject()
+    public static MyCheckBox CreateCheckBox(float x, float y, RectTransform parent, string label = "", int fontSize = 16)
     {
-        if (_baseObject) return;
-        var go = Object.Instantiate(UIRoot.instance.uiGame.buildMenu.uxFacilityCheck.gameObject);
-        go.name = "sp-checkbox-base";
-        go.SetActive(false);
-        var comp = go.transform.Find("text");
-        if (comp)
-        {
-            var txt = comp.GetComponent<Text>();
-            if (txt) txt.text = "";
-            var localizer = comp.GetComponent<Localizer>();
-            if (localizer) Object.DestroyImmediate(localizer);
-        }
-        _baseObject = go;
-    }
-
-    public static MyCheckBox CreateCheckBox(float x, float y, RectTransform parent, string label = "", int fontSize = 15)
-    {
-        var go = Object.Instantiate(_baseObject);
-        go.name = "sp-checkbox";
-        go.SetActive(true);
+        var go = new GameObject("sp-checkbox", typeof(RectTransform), typeof(Image), typeof(Button));
         var cb = go.AddComponent<MyCheckBox>();
-        var rect = UIUtil.NormalizeTopLeft(cb, x, y, parent);
-        cb.rectTrans = rect;
-        cb.uiButton = go.GetComponent<UIButton>();
-        cb.checkImage = go.transform.Find("checked")?.GetComponent<Image>()!;
-        UIUtil.NormalizeTopLeft(cb.checkImage, 0f, 0f);
-        var child = go.transform.Find("text");
-        if (child)
+        cb.rectTrans = UIUtil.NormalizeTopLeft(cb, x, y, parent);
+
+        var hitImage = go.GetComponent<Image>();
+        hitImage.color = Color.clear;
+
+        cb._button = go.GetComponent<Button>();
+        cb._button.transition = Selectable.Transition.None;
+
+        // 方框
+        var boxGo = new GameObject("box", typeof(RectTransform), typeof(Image));
+        cb._boxImage = boxGo.GetComponent<Image>();
+        cb._boxImage.color = BoxColor;
+        cb._boxImage.raycastTarget = false;
+        var boxRect = UIUtil.NormalizeTopLeft(cb._boxImage, 0f, 0f, cb.rectTrans);
+        boxRect.sizeDelta = new Vector2(BoxSize, BoxSize);
+
+        // 勾选图
+        var checkGo = new GameObject("checked", typeof(RectTransform), typeof(Image));
+        cb.checkImage = checkGo.GetComponent<Image>();
+        cb.checkImage.color = CheckColor;
+        cb.checkImage.raycastTarget = false;
+        var checkRect = UIUtil.NormalizeTopLeft(cb.checkImage, CheckInset, CheckInset, boxRect);
+        checkRect.sizeDelta = new Vector2(BoxSize - CheckInset * 2f, BoxSize - CheckInset * 2f);
+
+        // 标签（AddText 克隆游戏文本后已换微软雅黑，无辉光）
+        cb.labelText = UIUtil.AddText(BoxSize + LabelGap, 0f, cb.rectTrans, "", fontSize);
+        cb.labelText.color = TextColor;
+        cb.labelText.raycastTarget = false;
+
+        cb._button.onClick.AddListener(() =>
         {
-            cb.labelText = child.GetComponent<Text>()!;
-            if (cb.labelText)
-            {
-                cb.labelText.text = "";
-                cb.labelText.fontSize = fontSize;
-                cb.UpdateLabelTextWidth();
-            }
-        }
-        cb.uiButton.onClick += _ => cb.Checked = !cb.Checked;
+            cb.Checked = !cb.Checked;
+            cb.OnClicked?.Invoke();
+        });
+
+        cb.Checked = false;
         cb.SetLabelText(label);
         return cb;
     }
 
     private void UpdateLabelTextWidth()
     {
-        if (labelText)
-            labelText.rectTransform.sizeDelta = new Vector2(labelText.preferredWidth, labelText.rectTransform.sizeDelta.y);
+        var labelWidth = labelText.preferredWidth;
+        var labelHeight = labelText.preferredHeight + 8f;
+        labelText.rectTransform.sizeDelta = new Vector2(labelWidth, labelHeight);
+        rectTrans.sizeDelta = new Vector2(BoxSize + LabelGap + labelWidth, Mathf.Max(BoxSize, labelHeight));
     }
 
     public bool Checked
@@ -82,26 +91,16 @@ public class MyCheckBox : MonoBehaviour
 
     public void SetLabelText(string val)
     {
-        if (labelText != null)
-        {
-            labelText.text = val;
-            UpdateLabelTextWidth();
-        }
+        labelText.text = val;
+        UpdateLabelTextWidth();
     }
 
     /// <summary>禁用/启用（灰色 + 不可点）。</summary>
     public void SetEnable(bool on)
     {
-        if (uiButton) uiButton.enabled = on;
-        if (on)
-        {
-            if (checkImage) checkImage.color = CheckColor;
-            if (labelText) labelText.color = TextColor;
-        }
-        else
-        {
-            if (checkImage) checkImage.color = new Color(0.5f, 0.5f, 0.5f, 0.5f);
-            if (labelText) labelText.color = new Color(0.5f, 0.5f, 0.5f, 0.5f);
-        }
+        _button.interactable = on;
+        _boxImage.color = on ? BoxColor : DimColor;
+        checkImage.color = on ? CheckColor : DimColor;
+        labelText.color = on ? TextColor : DimColor;
     }
 }

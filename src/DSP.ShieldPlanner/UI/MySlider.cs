@@ -37,15 +37,18 @@ public class MySlider : MonoBehaviour
         if (width > 0) rect.sizeDelta = new Vector2(width, rect.sizeDelta.y);
 
         sl.slider = go.GetComponent<Slider>();
-        sl.slider.minValue = 0f;
-        sl.slider.maxValue = 100f;
+        // ⚠️ 学 UXAssist：slider 直接用实际值域（minValue/maxValue = 实际参数），
+        // 不做 0-100 内部转换——历史教训：v0.4 的 0-100 中间层 + 映射 getter 写错
+        // 导致 cfg 写入 53/56/42 百分比（候选 0 个）。转换层删掉，bug 不存在。
+        sl.slider.minValue = minValue;
+        sl.slider.maxValue = maxValue;
         sl.slider.onValueChanged.RemoveAllListeners();
         sl.slider.onValueChanged.AddListener(_ => sl.UpdateLabel());
         sl.labelFormat = format;
         sl.labelText = sl.slider.handleRect?.Find("Text")?.GetComponent<Text>()!;
         if (sl.labelText != null)
         {
-            sl.labelText.fontSize = 14;
+            sl.labelText.fontSize = 16;
             if (sl.labelText.transform is RectTransform lt)
                 lt.sizeDelta = new Vector2(46f, 22f);
         }
@@ -54,38 +57,34 @@ public class MySlider : MonoBehaviour
         var fill = sl.slider.fillRect.GetComponent<Image>();
         if (fill != null) fill.color = new Color(1f, 1f, 1f, 0.28f);
 
-        sl.SetMinMax(minValue, maxValue);
         sl.Value = value;
         return sl;
     }
 
-    /// <summary>滑动值（0~100 原始值 ↔ 实际值映射见 SetMinMax）。</summary>
+    /// <summary>滑动值（实际值域，slider.value 直读直写——UXAssist 同款，无内部转换）。</summary>
     public float Value
     {
         get => slider.value;
         set
         {
-            var v = Mathf.Clamp(value, _min, _max);
+            var v = Mathf.Clamp(value, slider.minValue, slider.maxValue);
             if (Mathf.Abs(v - slider.value) < 0.001f) return;
-            slider.value = (v - _min) / (_max - _min) * 100f;
+            slider.value = v;
             UpdateLabel();
         }
     }
 
-    private float _min;
-    private float _max;
-
     public void SetMinMax(float minValue, float maxValue)
     {
-        _min = minValue;
-        _max = maxValue;
+        slider.minValue = minValue;
+        slider.maxValue = maxValue;
     }
 
     /// <summary>数值变化时刷新滑块文本（Slider onValueChanged 已接）。</summary>
     public void UpdateLabel()
     {
         if (labelText)
-            labelText.text = ((_min + (_max - _min) * slider.value / 100f)).ToString(labelFormat);
+            labelText.text = slider.value.ToString(labelFormat);
     }
 
     public void SetEnable(bool on)
