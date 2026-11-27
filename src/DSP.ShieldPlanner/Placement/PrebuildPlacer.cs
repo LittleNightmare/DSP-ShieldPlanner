@@ -9,6 +9,42 @@ namespace DSP.ShieldPlanner.Placement;
 /// </summary>
 public static class PrebuildPlacer
 {
+    /// <summary>放置前避让检查：检测地表点附近是否存在已有建筑或预建造队列建筑，防止 AddPrebuildDataWithComponents 盲放重叠。</summary>
+    public static bool IsClearForShield(PlanetFactory factory, Vector3 gridPos, float minDist = 2.6f)
+    {
+        float minSq = minDist * minDist;
+        var epool = factory.entityPool;
+        for (int i = 1; i < factory.entityCursor; i++)
+        {
+            var e = epool[i];
+            if (e.protoId <= 0) continue;
+            if ((e.pos - gridPos).sqrMagnitude < minSq) return false;
+        }
+        var ppool = factory.prebuildPool;
+        for (int i = 1; i < factory.prebuildCursor; i++)
+        {
+            var p = ppool[i];
+            if (p.protoId <= 0) continue;
+            var ppos = new Vector3((float)p.pos.x, (float)p.pos.y, (float)p.pos.z);
+            if ((ppos - gridPos).sqrMagnitude < minSq) return false;
+        }
+        return true;
+    }
+
+    /// <summary>检测地表点是否处于水面或低洼地形（需手动或先铺地基）。</summary>
+    public static bool NeedsFoundation(PlanetData planet, Vector3 gridPos)
+    {
+        try
+        {
+            if (planet.data == null) return false;
+            return planet.data.QueryModifiedHeight(gridPos) < planet.realRadius - 0.15f;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>放置一个护盾（预建造）。返回 prebuild 索引；失败返回 &lt;=0。</summary>
     public static int PlaceShield(PlanetFactory factory, Vector3 gridPos)
     {

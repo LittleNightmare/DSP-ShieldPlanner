@@ -15,11 +15,17 @@ RecalculateCursorPos` 反编译确认，非 mod bug：
    **"蓝图子区域被分割"**（BlueprintAreaNotEnoughSpace）。正确姿势：**赤道附近 + 0° 旋转**。
    （UXAssist 的"移除部分建造条件"只 patch 建筑级条件，不解除此区域级限制。）
 3. **自带地基不可行**：`RefreshBuildPreview` 中 reform rect 内任一纬度的经度格数与锚点
-   不一致（每 5 纬度格 = 1.8° 变化一次）即报 BlueprintAreaCrossTropic（"被子回归线分割"）。
-   多 area 蓝图 + rects 必然触发 → **社区全球蓝图全都不带地基**；地基由游戏粘贴时原生补
-   （BuildingNeedReform + Shift+F）。`PlannerOptions.BlueprintReform` 保留但恒降级。
+   不一致（每 5 纬度格 = 1.8° 变化一次）即报 BlueprintAreaCrossTropic（"蓝图子区域被回归线
+   分割"，2026-10-26 按社区实测文案核对）。多 area 蓝图 + rects 必然触发 →
+   **社区全球蓝图全都不带地基**；地基由游戏粘贴时原生补（BuildingNeedReform + Shift+F）。
+   `PlannerOptions.BlueprintReform` 保留但恒降级。
+   （2026-10-26 社区核查补注：游戏 V0.10.33.26934 起蓝图格式支持地基数据 reformData；
+   本条"不带地基"仅限多 area 全球蓝图场景——本地 0.10.34+ 反编译仍确认多 area + rects
+   必然触发报错，勿泛化为"游戏不支持蓝图地基"。）
 4. **坐标映射校准**：g=0.38°/格、主锚点 -30.4°（对社区蓝图 20 盾最小二乘拟合）；
-   纬圈 {0, ±20.9, ±58.9} 为社区布局（非标准十二面体 ±35.3/±69.1——后者放不进 area 分层）。
+   纬圈 {0, ±20.9, ±58.9} 为该蓝图文件的拟合值（2026-10-26 社区核查：社区主流记载为
+   十二面体方案——理论 ±52.6°/±10.8°、格点取整 9°/52°——与 6-8-6@±50° 等变体，无来源
+   直接给出 ±20.9/±58.9；盾数=20 多源一致。标准十二面体 ±35.3/±69.1 放不进 area 分层）。
    `tools/prototype/calibrate_bp.py` 可复现校准；`generated_bp_coords.txt`（mod 导出）+
    `parse_bp.py` 可交叉验证。
 
@@ -83,6 +89,22 @@ RecalculateCursorPos` 反编译确认，非 mod bug：
 - "满盾模式：已有 N 个护盾时新盾约 20-N 个"
 - "防降落模式 7 盾是覆盖下限：已有盾放得靠近两极/赤道圈才能省数量，任意位置需要补洞"
 
+## 社区事实核查（2026-10-26，web 双语检索，与反编译交叉）
+
+- 20 盾满覆盖：盾数多源一致（BWIKI/dsp-wiki/NGA/蓝图站）；布局变体多——十二面体
+  （理论 ±52.6°/±10.8°，格点取整 9°/52°）、6-8-6@±50°、两极+±45° 等；{0,±20.9,±58.9}
+  为对某社区蓝图的拟合值（见上"蓝图机制分析结论"第 3 条）。
+- 7 盾防降落（BWIKI，V0.10.28.21172+ 机制）：两极+赤道 5 等分点，与求解器 "7" 种子布局
+  一致；五边形双锥覆盖半径 51.03° < α=52°，自洽。英文圈多说 8 盾（立方体）。
+- 单球护盾上限 80：社区三源（BWIKI/dsp-wiki/5gamers）+ 反编译 `generatorMatrix: Vector4[80]`
+  双证——求解结果（已有+新增）超限时 Runner 已告警（2026-10-26 加入）。
+- 相邻护盾覆盖"融合"而非简单重叠（dsp-wiki/5gamers）——与 38.05° 留 ~0.7° 裕量互洽。
+- 能量机制（BWIKI/5gamers）：护盾能量池全球共享、优先于蓄电器充电；7 盾防投供电
+  待机 12MW/塔、充电 24MW/塔。
+- 蓝图地基版本线：V0.10.33.26934 起蓝图格式含 reformData（version 2）与【蓝图地基上限】
+  科技；多 area 全球蓝图场景仍不可带地基（本地 0.10.34+ 反编译确认，见上第 3 条补注）。
+- 护盾占地格数无社区记载——文档化时从 PrefabDesc/ItemProto 反编译自证，勿引社区。
+
 ## 算法审查结论（2026-08-09 OpenCode 审查 + 修复）
 
 **P0-①（已修）阶段 3 同步丢失已有盾覆盖**：松弛后"同步 uncovered"只按 chosen 重算，阶段 0 标记的已有盾覆盖被清掉 → 贪心/删除测试在已有盾覆盖区重叠加点。修复后场景 7（已有 12 盾）34→21 新盾（原 13 个是重复），组合复验 100%。
@@ -100,3 +122,17 @@ RecalculateCursorPos` 反编译确认，非 mod bug：
 - [ ] 矿脉禁点（veinPool）实测验证（代码已支持，未测）
 - [ ] 半透明防降落档（α=52°/7 盾）在 400m+ 星球的实测定标
 - [ ] 满盾 α 按星球半径动态计算（ComputeFullAlpha 已有）的跨星球验证
+
+## v0.6 修复与定案（2026-11-27）
+
+- **UI 错位与驱动修复**：窗口锚点/居中与 620×516 精确网格布局重构；自建复选框 26px 行高居中对齐；滑块改用轨道右侧独立读数（自动 α 实时显示当前星球生效值）；在 `Plugin.Update` 中驱动 `ShieldPlannerUI.Tick()` 并修复 `SetBusy` 边沿计时，解决 Esc 失灵与计时停在 `0s` 问题。
+- **无效/无用选项清理**：移除恒降级的 `BlueprintReform` 开关、缺漏预建造过滤且实用性低的 `MinBuildSize`，并将纯调试项 `GridDeg` 从面板移出（保留 cfg）。
+- **核心算法与放置闭环**：
+  - `ShieldPlannerRunner.Snapshot`/`Finalize` 边界增加 `GameToSolver`/`SolverToGame` 正交映射，对齐游戏 Y-up 与求解器 Z-up 坐标系。
+  - 修复 `FindWeakestMeshPoints` 在防降落模式下因 2° 余量门槛误加冗余塔及未修补未覆盖顶点的问题（满盾 `0.5°`、防降落 `0.0°`），并补齐已有盾近距检查。
+  - `PrebuildPlacer` 增加 `IsClearForShield` 放置前避让检查使螺旋容错生效，并统计水面/低地需补地基数量。
+  - 「计划」与「诊断」补齐面板状态区与顶部横幅反馈，`OpenPasteBlueprint` 清理矛盾文案，`generated_bp_coords.txt` 导出限 `#if DEBUG`。
+- **实测日志根因修复（`ATFieldSim` 精确 Shader 闭环）**：
+  - 修复 `SphereCoverSolver` 阶段 3（松弛）与阶段 5（删除测试）丢失已有盾掩码 `initMask` 的 bug，防止新盾向已有盾区漂移及冗余盾无法删除。
+  - 新增纯 BCL `ATFieldSim` 完整复现游戏 `fieldGenerateShader`（`smax` 融合 + `_K` + 切向 5 点采样），替换旧圆盘角度近似补洞，实现精确补洞（满盾 100.00% / 防降落 100.00%）与冗余剪枝。
+  - 校准 `RunDiagnostic`：统一 `球壳完整度(满盾)` 与 `防降落覆盖` 口径，基于 `ATFieldSim.FindRedundantTowers` 输出真实移除跌落与精确最大缺口经纬度，移除饱和后误导性的 `α` 建议和反向膨胀余量文案。

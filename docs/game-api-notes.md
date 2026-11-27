@@ -19,10 +19,10 @@
 
 关键引用（PlanetATField.decompiled.cs）：
 - L70 `public Material displayMaterial;`
-- L154 `globeFillRatio => physicsArgs[0] / (verts.Length * 1000.0)`
-- L160 `globeDefenceCoveryRatio => physicsArgs[1] / (verts.Length * 1000.0)`
+- L125 `globeFillRatio => physicsArgs[0] / (verts.Length * 1000.0)`
+- L127 `globeDefenceCoveryRatio => physicsArgs[1] / (verts.Length * 1000.0)`
 - L579-582 shader 参数：`_PlanetRadius`、`_FieldAltitude 60.8`、`_K ← displayMaterial.GetFloat("_K")`
-- L500 `energyMaxTarget = 1200000000000 × 覆盖率`
+- L608-609 `energyMaxTarget = 1200000000000 × 覆盖率`
 
 ### 1.2 FieldGeneratorComponent（每塔数据）
 
@@ -40,7 +40,12 @@ struct FieldGeneratorComponent : IPoolElement
 - 半径**不在 C# 常量里**，藏在 `fieldGenerateShader`（ComputeShader）公式 + 材质 `_K`
 - 实用方案：**运行时读 `displayMaterial.GetFloat("_K")`**（ShieldInfo.GetK 已实现）；
   更精确可用 `EstimateAlpha`（单塔实测 globeFillRatio 反推 α：(1-cosα)/2 = 单塔占比）
-- 待确认：shader 源码（AssetStudio 提取 .compute）才能拿到 α↔_K 精确公式 → V2
+- 2026-10-26 反编译复核：`kFieldAltitude=60.8` 全代码一致（shader 参数、满盾碰撞半径
+  `realRadius+60.8`、物理 bounds、显示缩放四处同源）；"泡半径=(R+60.8)/2"一步仍只在
+  shader 内——R=200 验算 2·asin(260.8/800)=38.05° 与标定一致。
+- 待确认：shader 源码（AssetStudio 提取 .compute）才能拿到 α↔_K 精确公式 → V2。
+  另一线索：Thunderstore 旧 mod PlanetwidePlanetaryShieldGenerator 补丁
+  `PlanetATField.UpdateGeneratorMatrix`，其源码或含范围实现细节。
 
 ## 2. 工厂建筑读取 [参考 + 反编译]
 
@@ -51,6 +56,8 @@ struct FieldGeneratorComponent : IPoolElement
   - `EntityData.pos`（Vector3 3D 位置）、`protoId`、`modelIndex`
   - `PrebuildData.pos`、`protoId`（未建完的建筑）
 - 读取示例（CopyPlanetFactory.cs 各类）：遍历 `factory.entityPool`，`entity.id != 0 && entity.protoId 匹配` 即有效实体
+  - 2026-10-26 反编译复核：官方遍历为 `id == i`（PlanetFactory L7924-7935），回收时 SetNull
+    同步清零 id/protoId/pos——mod 的 `protoId<=0` 判据与官方等价
 
 ### 2.2 矿脉（禁点数据源）[反编译]
 ```
@@ -79,6 +86,11 @@ struct VeinData
 - `planet.grid.SnapTo(float longitude_rad, float latitude_rad)` — ★经纬度直接吸附（弧度）
 - `planet.grid.SnapTo(Vector3 pos, int gridSize)` — 指定网格尺寸吸附
 - EGridType：星球网格类型；kAltGrid = 1.3333（高地网格系数）
+- 坐标约定（2026-10-26 反编译复核）：`SnapTo(Vector3)` 原式 `Asin(pos.y)`、
+  `Atan2(pos.x, -pos.z)`（PlanetGrid.decompiled.cs L82-99，输出单位向量）；
+  `BlueprintUtils.GetLongitudeLatitudeRad` 同口径带极点特判（L87-102）——游戏侧 Y 轴朝上。
+  求解器内部为 Z 轴极轴（`SphereMath.LatLon`/`ToLatLon`/`SvDirExt`），两套约定并存，
+  各自场景（GridSnapper/诊断读塔位 vs BlueprintBuilder 分带/DebugHoles 定位）按约定读取。
 
 ## 5. UI 模式 [参考]
 
@@ -90,7 +102,7 @@ CopyPlanetFactory 的做法：
 
 ## 6. 需要后续确认的（dnSpyEx / 反编译）
 
-- [ ] `factory.veinPool` 遍历条件（id 语义）——反编译 VeinData 已确认结构，池遍历细节待查 PlanetFactory
+- [x] `factory.veinPool` 遍历条件——官方模式 `veinPool[n].id != n → continue`（PlanetFactory L6870-6875，2026-10-26 反编译复核）
 - [ ] shader 公式（_K → 覆盖半径）→ AssetStudio 提取 .compute
 - [ ] `AddPrebuildDataWithComponents` 的参数校验细节（会拒绝哪些非法位置）
 - [ ] UI 上显示"护盾覆盖范围"的渲染方式（可借用 displayMaterial/生成点注入做预览）

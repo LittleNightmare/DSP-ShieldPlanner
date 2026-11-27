@@ -13,11 +13,12 @@ namespace DSP.ShieldPlanner.Placement;
 /// 1. 结构 = 社区"全球20盾+信号塔"蓝图（0.10.29）7-area 纬度分层模板：
 ///    seg 200/160/120/100 逐层递减覆盖高纬（极区 2 格），坐标映射经真实蓝图
 ///    解析+最小二乘校准（g=0.38°/格，主锚点 -30.4°）。
-/// 2. 布局纬圈 {0, ±20.9, ±58.9}（社区校准布局，Seeds.Twenty 同源），
+/// 2. 布局纬圈 {0, ±20.9, ±58.9}（社区蓝图文件的拟合值，Seeds.Twenty 同源；社区主流
+///    变体为十二面体/6-8-6@±50°，见 TODO.md 2026-10-26 社区核查），
 ///    α=38.05° 下 20 盾 100.0000% 独立复验（求解器测试场景 8）。
 /// 3. 已解决的历史问题：单 area 大蓝图粘贴崩溃（多光标路径写爆 dotsSnapped[15]）、
 ///    建筑飞天（localOffset_z 是径向高度非纬度）、area 带错位（14 盾挤一区）、
-///    自带地基触发"被子回归线分割"。
+///    自带地基触发"蓝图子区域被回归线分割"。
 /// 4. 已知机制限制（游戏设计如此，非 bug，详见 TODO.md）：
 ///    a. 多 area 蓝图锚点=光标，布局相对光标展开 → 经度相位跟随光标，无法绝对定位。
 ///       补洞（星球已有护盾）场景请用面板「代拍」按钮；「蓝图」按钮仅用于全新铺设。
@@ -34,15 +35,12 @@ public static class BlueprintBuilder
     /// 构建全球护盾蓝图。返回 null 表示没有护盾点。
     /// </summary>
     /// <param name="planet">目标星球</param>
-    /// <param name="dirs">新护盾方向（求解器输出）</param>
-    /// <param name="centerDir">忽略（多 area 蓝图锚点=光标，布局相位由游戏粘贴时决定）</param>
-    /// <param name="existingDirs">已有护盾方向（对齐参考）：以绝对经纬度编入蓝图，
+    /// <param name="dirs">新护盾方向（求解器 Z-up 输出）</param>
+    /// <param name="existingDirs">已有护盾方向（对齐参考，求解器 Z-up 坐标）：编入蓝图以提示位置，
     /// 粘贴时与星球已有护盾重合（重叠被游戏跳过，不重复放置）。
     /// ⚠️ 注意：多 area 蓝图经度相位跟随光标，已有盾无法精确对齐（机制限制，见类注释 4a）。</param>
-    /// <param name="withReform">蓝图自带地基开关。⚠️ 全球蓝图（多 area）下恒降级为
-    /// 空 rects（机制不兼容，见类注释 4c），地基由游戏粘贴时原生补。</param>
-    public static BlueprintData? Build(PlanetData planet, List<SVec3> dirs, SVec3 centerDir,
-        List<SVec3>? existingDirs = null, bool withReform = true)
+    public static BlueprintData? Build(PlanetData planet, List<SVec3> dirs,
+        List<SVec3>? existingDirs = null)
     {
         if (dirs.Count == 0) return null;
 
@@ -122,14 +120,9 @@ public static class BlueprintBuilder
         for (int i = 0; i < n; i++) AddBuilding(dirs[i]);
         // 地基（reformData.rects）：全球蓝图（多 area）与自带地基机制不兼容——
         // 地基 rect 必跨经度格数变化线（每 5 纬度格 1.8°），触发 BlueprintAreaCrossTropic
-        // （"蓝图被子回归线分割"）。社区全球蓝图全都不带地基（游戏粘贴时原生补）。
-        // 因此 withReform=true 时降级：警告 + 输出空 rects。
-        if (withReform)
-        {
-            Plugin.Log.LogWarning("[ShieldPlanner] 自带地基与全球蓝图机制不兼容（rect 必跨经度格数线 → \"被子回归线分割\"），" +
-                                  "已降级为【游戏补地基】模式（粘贴时提示后按 Shift+F）。");
-        }
+        // （"蓝图子区域被回归线分割"）。社区全球蓝图全都不带地基（游戏粘贴时原生补 Shift+F）。
         bp.reformData = new BPReformData { rects = new BPReformRect[0] };
+#if DEBUG
         // 调试导出：蓝图坐标文件（tools/prototype/parse_bp.py 解析反推经纬度，验证映射正确性）
         try
         {
@@ -143,20 +136,25 @@ public static class BlueprintBuilder
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "generated_bp_coords.txt"), sb.ToString());
         }
         catch { }
+#endif
         return bp;
     }
 }
 
 internal static class SvDirExt
 {
-    /// <summary>SVec3 方向 → 纬度(度)。</summary>
+    /// <summary>SVec3 方向 → 纬度(度)。
+    /// ⚠️ 坐标约定：SphereMath.LatLon 的极点在【Z 轴】（z=sin(lat)），求解器输出全部
+    /// 来自该坐标系。此处必须读 Z——曾误用游戏约定的 asin(Y)（游戏塔坐标是 Y 极轴），
+    /// 导致 F11 蓝图 area 分带与 offy 全错（±58.9° 纬圈被读成 ±31° 内乱值），
+    /// 而 F10 代拍路径因 SnapTo 旋转不变未暴露（2026-08-16 代码审查定案修复）。</summary>
     public static double LatitudeDeg(this SVec3 v)
-        => Math.Asin(Mathf.Clamp(v.Y / v.Length(), -1f, 1f)) * Mathf.Rad2Deg;
+        => Math.Asin(Mathf.Clamp(v.Z / v.Length(), -1f, 1f)) * Mathf.Rad2Deg;
 
-    /// <summary>SVec3 方向 → 经度(度，0..360)。</summary>
+    /// <summary>SVec3 方向 → 经度(度，0..360)。LatLon 的经度在 XY 平面（atan2(y,x)）。</summary>
     public static double LongitudeDeg(this SVec3 v)
     {
-        double lon = Math.Atan2(v.X, -v.Z) * Mathf.Rad2Deg;   // 与游戏 SnapTo 一致
+        double lon = Math.Atan2(v.Y, v.X) * Mathf.Rad2Deg;
         if (lon < 0) lon += 360.0;
         return lon;
     }

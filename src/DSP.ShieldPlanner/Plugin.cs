@@ -19,12 +19,11 @@ public class Plugin : BaseUnityPlugin
     public static Plugin Instance = null!;
 
     // —— 求解任务状态（UI 阶段状态机：Idle ↔ Computing，见 docs/TODO.md 边界安全定案）——
-    private Task<List<SVec3>>? _task;
+    private Task<PlanOutcome>? _task;
     private PlanetData? _taskPlanet;
     private bool _taskPlace;
     private bool _taskAsBlueprint;
     private List<SVec3>? _taskExisting;   // 已有护盾（对齐参考，蓝图模式用）
-    private bool _taskReform;             // 蓝图自带地基开关
     private PlanSnapshot? _taskSnap;      // 快照副本（落地前对比建造变化用）
     private bool _pausedLogged;           // 暂停延迟落地只提示一次
 
@@ -32,12 +31,14 @@ public class Plugin : BaseUnityPlugin
     private List<SVec3>? _pendingBlueprint;
     private PlanetData? _pendingPlanet;
     private List<SVec3>? _pendingExisting;
-    private bool _pendingReform;
 
     private float _configSaveAt;          // 配置定时落盘（面板拖动时不高频写盘）
 
     private double _lastFill = -1.0;   // 上次诊断的全球填充度（差值反推用）
     private int _lastCount = -1;       // 上次诊断的护盾数
+
+    /// <summary>最近一次求解实际使用的 α（诊断冗余判定用"真实罩子口径"，勿用反推值——反推在塔多时严重低估）。</summary>
+    public static double LastSolveAlpha = -1.0;
 
     private void Awake()
     {
@@ -64,6 +65,9 @@ public class Plugin : BaseUnityPlugin
             _configSaveAt = Time.time + 2f;
             Config.Save();
         }
+
+        // 每帧驱动已打开的设置面板（Esc 关闭、状态计时、尺寸锁死）
+        ShieldPlannerUI.Tick();
 
         // —— 后台任务分支（求解中：全部触发键禁用）——
         if (_task != null)
@@ -106,9 +110,8 @@ public class Plugin : BaseUnityPlugin
                     return;
                 }
                 var existing = _pendingExisting;
-                var reform = _pendingReform;
                 _pendingBlueprint = null;
-                OpenPasteBlueprint(planet, dirs, existing, reform);
+                OpenPasteBlueprint(planet, dirs, existing);
             }
             else
             {
@@ -118,7 +121,13 @@ public class Plugin : BaseUnityPlugin
         }
         ShieldPlannerUI.SetBusy(false);
 
-        if (GameMain.localPlanet == null) return;   // 面板/动作/诊断均需在星球上（太空/星系视图不响应热键）
+        if (GameMain.localPlanet == null)
+        {
+            // 离开星球后若面板仍开着，允许按开关热键关闭（但不允许在太空新开面板）
+            if (ShieldPlannerUI.IsOpen && PluginConfig.HotkeyTogglePanel.Value.IsDown())
+                ShieldPlannerUI.Toggle();
+            return;
+        }
 
         // 面板开关（默认绑定）
         if (PluginConfig.HotkeyTogglePanel.Value.IsDown())
@@ -146,10 +155,27 @@ public class Plugin : BaseUnityPlugin
     /// 注意：护盾充能分阶段（1.44GJ 启动低空/半透明，2.88GJ 支撑力100%），必须等充满（>2.88GJ）后测。</summary>
     internal static void RunDiagnostic()
     {
+        if (Instance._task != null)
+        {
+            Log.LogInfo("[ShieldPlanner] 求解中，暂不可诊断（完成后即可）");
+            ShieldPlannerUI.ShowBanner("求解中，请等待完成后再诊断", 5f);
+            return;
+        }
+        var curPlanet = GameMain.localPlanet;
+        if (curPlanet == null || curPlanet.type == EPlanetType.Gas)
+        {
+            string msg = curPlanet == null ? "需在星球上执行诊断" : "气态行星无护盾系统";
+            Log.LogWarning($"[ShieldPlanner] 诊断：{msg}");
+            ShieldPlannerUI.ShowBanner($"ShieldPlanner：{msg}", 5f);
+            ShieldPlannerUI.SetStatus($"状态：{msg}");
+            return;
+        }
         var atf = ShieldInfo.GetATField();
         if (atf == null)
         {
             Log.LogWarning("[ShieldPlanner] 诊断：无护盾系统数据");
+            ShieldPlannerUI.ShowBanner("当前星球暂无护盾系统数据（请先建造至少 1 座护盾）", 6f);
+            ShieldPlannerUI.SetStatus("诊断：当前星球暂无护盾系统数据");
             return;
         }
         var inst = Instance;
@@ -164,10 +190,8 @@ public class Plugin : BaseUnityPlugin
         {
             var h = gens[0];
             float hm = Mathf.Sqrt(h.x * h.x + h.y * h.y + h.z * h.z);
-            // ⚠️ 不再输出"理论α(表面判定)"：该公式（2·asin(hm/(4R))）假设错误——
-            // 实测 20 盾（面心需求 37.377°）游戏覆盖 100%，shader 判定半径远大于此公式
             Log.LogInfo($"[ShieldPlanner] 塔1坐标=({h.x:F1},{h.y:F1},{h.z:F1}) 模长={hm:F1}, 场强w={h.w:F4} | " +
-                        $"星球半径={GameMain.localPlanet.realRadius:F1}");
+                        $"星球半径={curPlanet.realRadius:F1}");
         }
         if (atf.physicsMeshVertsOriginal != null && atf.physicsMeshVertsOriginal.Length > 0)
             Log.LogInfo($"[ShieldPlanner] 物理网格顶点[0]模长={atf.physicsMeshVertsOriginal[0].magnitude:F2}, 顶点数={atf.physicsMeshVertsOriginal.Length}");
@@ -177,9 +201,12 @@ public class Plugin : BaseUnityPlugin
             : e < 2_880_000_000L ? "低空护盾(1.44~2.88GJ) ⚠️α偏小"
             : e >= atf.energyMax - 1 ? "已充满 ✅可测"
             : "满支撑(≥2.88GJ) ✅可测";
+        string stageShort = e < 1_440_000_000L ? "未启动"
+            : e < 2_880_000_000L ? "低空"
+            : e >= atf.energyMax - 1 ? "已充满"
+            : "满支撑";
         Log.LogInfo($"[ShieldPlanner] 诊断实测：护盾塔 {n} 个 | 能量 {e / 1e9:F2}GJ/{atf.energyMax / 1e9:F2}GJ [{stage}] | " +
-                    $"_K={k:F4}（游戏材质参数）| 全球填充度 {fill * 100:F4}%（充能） | 防御覆盖度 {defCov * 100:F4}% | " +
-                    $"防御覆盖度/N 反推 α ≈ {(alpha.HasValue ? alpha.Value.ToString("F3") : "数据不足")}°");
+                    $"_K={k:F4}（游戏材质参数）| 球壳完整度(满盾) {fill * 100:F4}% | 防降落覆盖 {defCov * 100:F4}%");
         // 差值反推：与上次诊断相比，fillRatio 增量 = 单塔净新增（更准，不受重叠低估）
         if (inst._lastFill >= 0 && fill > inst._lastFill && n > inst._lastCount)
         {
@@ -190,20 +217,126 @@ public class Plugin : BaseUnityPlugin
             {
                 double cosA = 1.0 - 2.0 * perTower;
                 double alphaSingle = System.Math.Acos(cosA) * 180.0 / System.Math.PI;
-                Log.LogInfo($"[ShieldPlanner] 差值反推（新增 {added} 塔，单塔净覆盖 {perTower * 100:F3}%）→ " +
-                            $"满盾 α ≈ {alphaSingle:F2}°（求解器建议值，保守减 0.5° = {alphaSingle - 0.5:F2}°）");
+                Log.LogInfo($"[ShieldPlanner] 差值反推（新增 {added} 塔，单塔净完整度 {perTower * 100:F3}%）→ 等效单塔 α ≈ {alphaSingle:F2}°");
             }
         }
         inst._lastFill = fill;
         inst._lastCount = n;
-        // 建议求解 α：仅在覆盖未达标（<99.9%）时提示——饱和（≥99.9%）时反推失真（重叠低估），
-        // 输出 25.8° 这种假值会诱导用户把 α 调小 → 多放 20 个盾（2026-08-09 实测教训：
-        // 干净星球 20 盾 α=38.05 布局游戏口径 100.0000%，α 公式无需修正）
-        if (alpha.HasValue && fill < 0.999)
-            Log.LogInfo($"[ShieldPlanner] 建议求解 α：满盾模式可尝试 {alpha.Value:F1}°（保守减 0.5° = {(alpha.Value - 0.5):F1}°）");
-        else if (alpha.HasValue)
-            Log.LogInfo($"[ShieldPlanner] 全球填充度 {fill * 100:F2}% 已达上限，α 反推因重叠低估失真，不再建议调整；" +
-                        "求解 α=38.05°（R=200）经验证与游戏口径一致");
+        if (alpha.HasValue && n <= 2 && defCov < 0.9)
+            Log.LogInfo($"[ShieldPlanner] 单塔参考（少数塔防降落口径）：反推 α ≈ {alpha.Value:F1}°（满盾建议按星球半径自动计算）");
+
+        int redundantCount = 0;
+        {
+            var planet = curPlanet;
+            float simK = k > 0.01f ? k : 2.1f;
+            float simR = planet.realRadius > 1f ? planet.realRadius : 200f;
+            var vt = atf.physicsMeshVertsOriginal;
+            if (vt != null && vt.Length > 0 && gens.Count > 0)
+            {
+                var dirs = new List<SVec3>(gens.Count);
+                foreach (var g in gens)
+                {
+                    var sv = new SVec3(g.x, g.y, g.z);
+                    float l = sv.Length();
+                    if (l > 1e-4f) dirs.Add(new SVec3(sv.X / l, sv.Y / l, sv.Z / l));
+                }
+                var mv = new SVec3[vt.Length];
+                for (int i = 0; i < vt.Length; i++)
+                {
+                    var w = vt[i].normalized;
+                    mv[i] = new SVec3(w.x, w.y, w.z);
+                }
+
+                var simReport = ATFieldSim.Evaluate(dirs, mv, simR, simK);
+                var redReport = ATFieldSim.FindRedundantTowers(dirs, mv, simR, simK);
+
+                var blockedDiag = new List<SVec3>();
+                var factory = planet.factory;
+                if (factory != null)
+                {
+                    var excl = new HashSet<int> { ShieldPlannerRunner.ShieldProtoId };
+                    foreach (var b in FactoryScanner.ScanBuildings(factory, 1, excl))
+                    {
+                        var s = new SVec3(b.x, b.y, b.z);
+                        float l = s.Length();
+                        if (l > 1e-4f) blockedDiag.Add(new SVec3(s.X / l, s.Y / l, s.Z / l));
+                    }
+                    if (PluginConfig.BlockVeins.Value)
+                        foreach (var v in FactoryScanner.ScanVeins(factory))
+                        {
+                            var s = new SVec3(v.x, v.y, v.z);
+                            float l = s.Length();
+                            if (l > 1e-4f) blockedDiag.Add(new SVec3(s.X / l, s.Y / l, s.Z / l));
+                        }
+                }
+
+                Log.LogInfo($"[ShieldPlanner] —— 精确 Shader 逐塔分析（顶点 {mv.Length}，R={simR:F1}m，_K={simK:F2}）——");
+                var nearBlocks = new List<double>();
+                for (int i = 0; i < dirs.Count; i++)
+                {
+                    double nearTower = 360.0, nearBlock = 360.0;
+                    for (int kk = 0; kk < dirs.Count; kk++)
+                        if (kk != i)
+                        {
+                            double a = SphereMath.AngleDeg(dirs[i], dirs[kk]);
+                            if (a < nearTower) nearTower = a;
+                        }
+                    foreach (var b in blockedDiag)
+                    {
+                        double a = SphereMath.AngleDeg(dirs[i], b);
+                        if (a < nearBlock) nearBlock = a;
+                    }
+                    double lat = System.Math.Asin(System.Math.Max(-1, System.Math.Min(1, dirs[i].Y / dirs[i].Length()))) * 180 / System.Math.PI;
+                    double lon = System.Math.Atan2(dirs[i].X, -dirs[i].Z) * 180 / System.Math.PI;
+                    nearBlocks.Add(nearBlock);
+                    double fDrop = redReport.FillDrops[i] * 100.0;
+                    double dDrop = redReport.DefDrops[i] * 100.0;
+                    Log.LogInfo($"[ShieldPlanner] 塔 {i + 1} ({lat:F1}°,{lon:F1}°): 距塔 {(nearTower > 300 ? "∞" : nearTower.ToString("F1") + "°")} " +
+                                $"距禁点 {(nearBlock > 300 ? "∞" : nearBlock.ToString("F1") + "°")} | 移除跌落: 满盾 -{fDrop:F3}% / 防降落 -{dDrop:F3}%");
+                }
+                Log.LogInfo($"[ShieldPlanner] 精确 Shader 仿真校核：满盾完整度 {simReport.FillRatio * 100:F4}% | 防降落覆盖 {simReport.DefenceRatio * 100:F4}%");
+
+                if (fill < 0.9999 && simReport.WorstFillIdx >= 0)
+                {
+                    var w = mv[simReport.WorstFillIdx];
+                    double wLat = System.Math.Asin(System.Math.Max(-1, System.Math.Min(1, w.Y))) * 180 / System.Math.PI;
+                    double wLon = System.Math.Atan2(w.X, -w.Z) * 180 / System.Math.PI;
+                    if (wLon < 0) wLon += 360.0;
+                    Log.LogInfo($"[ShieldPlanner] 当前最大缺口（满盾口径）：({wLat:F1}°, {wLon:F1}°) 处填充 {simReport.WorstFillVal * 100:F1}%");
+                }
+
+                var redundant = new List<int>();
+                foreach (int idx in redReport.RedundantIndices) redundant.Add(idx + 1);
+                redundantCount = redundant.Count;
+                double minBlock = 360.0, medBlock = 360.0;
+                if (nearBlocks.Count > 0)
+                {
+                    nearBlocks.Sort();
+                    minBlock = nearBlocks[0];
+                    medBlock = nearBlocks[nearBlocks.Count / 2];
+                }
+                double curInflate = PluginConfig.BlockInflateDeg.Value;
+                Log.LogInfo($"[ShieldPlanner] 真实冗余塔（移除后满盾与防降落均无跌落）：" +
+                            (redundant.Count > 0
+                                ? $"塔 {string.Join("、", redundant)}（共 {redundant.Count} 座可安全拆除）"
+                                : "无（每座塔均对完整度或防降落有实际贡献）"));
+                Log.LogInfo($"[ShieldPlanner] 避让余量统计：距禁点最近 {(minBlock > 300 ? "∞" : minBlock.ToString("F1") + "°")}，" +
+                            $"中位 {(medBlock > 300 ? "∞" : medBlock.ToString("F1") + "°")}（当前建筑避让缓冲={curInflate:F1}°）");
+            }
+        }
+
+        if (n <= 0)
+        {
+            ShieldPlannerUI.SetStatus("诊断：当前星球暂无护盾塔（防降落 0.00%）");
+            ShieldPlannerUI.ShowBanner("诊断：当前星球暂无护盾塔（防降落 0.00%）", 6f);
+        }
+        else
+        {
+            string redundantTip = redundantCount > 0 ? $" | 可拆冗余 {redundantCount} 塔(详见日志)" : "";
+            string summary = $"诊断：{n} 塔 | 满盾 {fill * 100:F2}% | 防降落 {defCov * 100:F2}% [{stageShort}]{redundantTip}";
+            ShieldPlannerUI.SetStatus(summary);
+            ShieldPlannerUI.ShowBanner(summary, 7f);
+        }
     }
 
     /// <summary>触发一次求解（面板按钮或可选热键共用）。边界防护统一在此。</summary>
@@ -238,25 +371,22 @@ public class Plugin : BaseUnityPlugin
         {
             FullShield = PluginConfig.FullShield.Value,
             AlphaDeg = PluginConfig.AlphaAuto.Value ? (double?)null : PluginConfig.AlphaDeg.Value,
-            MinBuildSize = PluginConfig.MinBuildSize.Value,
             BlockVeins = PluginConfig.BlockVeins.Value,
             VeinInflateDeg = PluginConfig.VeinInflateDeg.Value,
             GridDeg = PluginConfig.GridDeg.Value,
             BlockInflateDeg = PluginConfig.BlockInflateDeg.Value,
-            BlueprintReform = PluginConfig.BlueprintReform.Value,
         };
         var snap = ShieldPlannerRunner.Snapshot(opt);
         if (snap == null) return;
+        LastSolveAlpha = snap.Alpha;   // 记录布局实际 α（诊断冗余判定口径）
 
         inst._taskPlanet = planet;
         inst._taskPlace = place;
         inst._taskAsBlueprint = asBlueprint;
         inst._taskExisting = new List<SVec3>(snap.InitialShields);
-        inst._taskReform = opt.BlueprintReform;
         inst._taskSnap = snap;
         inst._task = Task.Run(() => ShieldPlannerRunner.Compute(snap));
         ShieldPlannerUI.SetBusy(true);
-        // ⚠️ 横幅文案必须区分模式：计划（仅计算）显示"完成自动落地"会误导用户以为要代拍（用户实测反馈）
         ShieldPlannerUI.ShowBanner(place ? "ShieldPlanner 求解中…（完成自动放置）" :
                                    asBlueprint ? "ShieldPlanner 求解中…（完成后打开蓝图粘贴）" :
                                    "ShieldPlanner 求解中…（仅计算，不放置）", 5f);
@@ -271,17 +401,18 @@ public class Plugin : BaseUnityPlugin
         var place = _taskPlace;
         var asBlueprint = _taskAsBlueprint;
         var existing = _taskExisting;
-        var reform = _taskReform;
         var snap = _taskSnap;
 
         try
         {
-            var dirs = task.Result;
+            var outcome = task.Result;
+            var dirs = outcome.Dirs;
 
             // 边界：求解期间离开星球/切存档/重进 → 结果丢弃
             if (GameMain.localPlanet != planet)
             {
                 Log.LogWarning("[ShieldPlanner] 求解结果已丢弃：已离开目标星球（或切换存档）");
+                ShieldPlannerUI.SetStatus("状态：求解结果已丢弃（已离开目标星球）");
                 ShieldPlannerUI.ShowBanner("求解结果已丢弃：已离开目标星球", 6f);
                 return;
             }
@@ -295,6 +426,23 @@ public class Plugin : BaseUnityPlugin
                                    "结果基于旧快照；冲突点会被自动跳过（AddPrebuildData 失败计数见落地日志）");
             }
 
+            if (dirs.Count == 0)
+            {
+                if (outcome.CandidateCount == 0)
+                {
+                    Log.LogWarning("[ShieldPlanner] 无可用候选点（请调小建筑/矿脉避让缓冲后重试）");
+                    ShieldPlannerUI.SetStatus("状态：无可用候选点（请调小建筑/矿脉避让缓冲后重试）");
+                    ShieldPlannerUI.ShowBanner("无可用候选点：请调小建筑/矿脉避让缓冲后重试", 7f);
+                }
+                else
+                {
+                    Log.LogInfo("[ShieldPlanner] 当前已有护盾已满足目标覆盖，无需新增护盾");
+                    ShieldPlannerUI.SetStatus("状态：当前已有护盾已满足覆盖，无需新增");
+                    ShieldPlannerUI.ShowBanner("当前已有护盾已满足覆盖，无需新增", 6f);
+                }
+                return;
+            }
+
             if (asBlueprint)
             {
                 // 边界：玩家正处建造/粘贴模式 → 不强制插入，退出后自动打开
@@ -303,26 +451,42 @@ public class Plugin : BaseUnityPlugin
                     _pendingBlueprint = dirs;
                     _pendingPlanet = planet;
                     _pendingExisting = existing;
-                    _pendingReform = reform;
                     Log.LogInfo("[ShieldPlanner] 玩家正处建造/粘贴模式：蓝图已就绪，退出模式后自动打开粘贴预览");
+                    ShieldPlannerUI.SetStatus($"状态：蓝图已就绪（{dirs.Count} 盾），退出建造模式后自动打开");
                     ShieldPlannerUI.ShowBanner("蓝图已就绪：退出建造/粘贴模式后自动打开", 8f);
                 }
                 else
                 {
-                    OpenPasteBlueprint(planet, dirs, existing, reform);
+                    OpenPasteBlueprint(planet, dirs, existing);
                 }
             }
             else
             {
-                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail);
-                // 放置完成提示（护盾还需充能，覆盖% 即时值无意义——用户实测定案：不弹验证弹完成）
+                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail, out int waterCount);
+                string shaderTag = outcome.FullShield
+                    ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"
+                    : $"预测防降落 {outcome.ExactDefenceRatio * 100:F2}%";
                 if (place)
-                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok} 个，失败 {fail} 个（充能完成后用「诊断」按钮查覆盖%）", 8f);
+                {
+                    string waterNote = waterCount > 0 ? $"（{waterCount} 处位于水面/低地需补地基）" : "";
+                    ShieldPlannerUI.SetStatus($"代拍完成：成功 {ok}，失败 {fail}{waterNote} | {shaderTag}");
+                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok}，失败 {fail}{waterNote} | {shaderTag}（充能后点「诊断」核验）", 8f);
+                }
+                else
+                {
+                    string tuneNote = (outcome.AddedCount > 0 || outcome.PrunedCount > 0)
+                        ? $"（基础 {outcome.PlanACount}，+{outcome.AddedCount}/-{outcome.PrunedCount}）"
+                        : "";
+                    ShieldPlannerUI.SetStatus($"计划完成：建议新增 {dirs.Count} 盾{tuneNote} | {shaderTag}");
+                    ShieldPlannerUI.ShowBanner($"计划完成：建议新增 {dirs.Count} 盾{tuneNote}，{shaderTag}（坐标已写入日志）", 8f);
+                }
             }
         }
         catch (System.Exception e)
         {
             Log.LogError($"[ShieldPlanner] 求解失败: {e.Message}\n{e.StackTrace}");
+            ShieldPlannerUI.SetStatus($"状态：求解出错（{e.Message}）");
+            ShieldPlannerUI.ShowBanner("求解出错，请查看 BepInEx 日志", 6f);
         }
         finally
         {
@@ -340,13 +504,11 @@ public class Plugin : BaseUnityPlugin
         return act != null && act.activeTool != null && act.activeTool != act.noneTool;
     }
 
-    /// <summary>用求解结果生成区域蓝图并打开粘贴模式（游戏原生处理地基/材料/检测）。
-    /// 已有护盾编入蓝图作为对齐参考（重叠被游戏跳过），玩家用预览重合对齐光标/旋转。</summary>
-    private static void OpenPasteBlueprint(PlanetData planet, List<SVec3> dirs, List<SVec3>? existing, bool withReform)
+    /// <summary>用求解结果生成区域蓝图并打开粘贴模式（游戏原生处理地基/材料/检测）。</summary>
+    private static void OpenPasteBlueprint(PlanetData planet, List<SVec3> dirs, List<SVec3>? existing)
     {
         var player = GameMain.mainPlayer;
-        var center = new SVec3(player.transform.position.x, player.transform.position.y, player.transform.position.z);
-        var bp = BlueprintBuilder.Build(planet, dirs, center, existing, withReform);
+        var bp = BlueprintBuilder.Build(planet, dirs, existing);
         if (bp == null)
         {
             Log.LogWarning("[ShieldPlanner] 无护盾点，无法生成蓝图");
@@ -354,25 +516,21 @@ public class Plugin : BaseUnityPlugin
         }
         player.controller.OpenBlueprintPasteMode(bp, "", true);
         int nRef = existing?.Count ?? 0;
-        int nReform = bp.reformData?.rects?.Length ?? 0;
-        Log.LogInfo($"[ShieldPlanner] 已打开粘贴模式：{bp.buildings.Length} 个护盾（含 {nRef} 个已有盾作对齐参考）| " +
-                    $"地基模式：{(nReform > 0 ? $"自带（{nReform} 块 5×5）" : "游戏粘贴时补（提示后 Shift+F）")} | " +
-                    $"对齐方法：移动光标+旋转(R)直到预览中【已有盾】与星球上真实护盾重合，新盾即落在缺口；" +
-                    $"已有盾位置重叠会自动跳过（不重复放置）。材料不足会挂起后补");
-        // 游戏机制限制（SnapTropic + GenerateAreaGratBoxByBPData 反编译）：
-        // 多 area 蓝图锚点=光标，布局相对光标展开（经度相位跟随光标，无法绝对定位）；
-        // 旋转（R）或光标高纬会触发"蓝图子区域被分割"。社区全球蓝图须在赤道附近粘贴。
         if (nRef > 0)
         {
-            Log.LogInfo("[ShieldPlanner] 注意：已有护盾的【补洞】请用面板「代拍」按钮（绝对坐标，蓝图经度相位跟随光标无法对齐）。" +
-                        "「蓝图」按钮仅用于全新铺设（无已有盾）：光标放赤道附近 + 保持 0° 旋转，否则提示\"子区域被分割\"。");
-            ShieldPlannerUI.ShowBanner("已有护盾补洞请用「代拍」按钮；「蓝图」仅全新铺设", 8f);
+            Log.LogInfo($"[ShieldPlanner] 已打开粘贴预览：{bp.buildings.Length} 个护盾（含 {nRef} 个已有盾作参考）。" +
+                        "注意：多 area 全球蓝图经度相位跟随光标，无法与已有盾精确对齐——补洞请改用面板「代拍」按钮；" +
+                        "若仍需粘贴蓝图，请将光标放在赤道附近并保持 0° 旋转（勿按 R），地基由游戏提示后按 Shift+F 补。");
+            ShieldPlannerUI.SetStatus($"蓝图已打开：{dirs.Count} 新盾 + {nRef} 已有参考（补洞建议改用「代拍」）");
+            ShieldPlannerUI.ShowBanner("已有盾补洞请改用「代拍」；蓝图需赤道附近 + 0° 旋转（勿按 R）", 8f);
         }
         else
         {
-            Log.LogInfo("[ShieldPlanner] 注意：全球蓝图粘贴——【光标放赤道（0° 纬线）附近】+【保持 0° 旋转（不按 R）】，" +
-                        "否则提示\"蓝图子区域被分割\"。蓝图布局相对光标展开，经度位置由光标决定（覆盖全球无影响）。");
-            ShieldPlannerUI.ShowBanner("全球蓝图粘贴：光标放赤道附近 + 保持 0° 旋转（不按 R）", 10f);
+            Log.LogInfo($"[ShieldPlanner] 已打开全球蓝图粘贴：{bp.buildings.Length} 个护盾。" +
+                        "请将光标放赤道（0° 纬线）附近 + 保持 0° 旋转（勿按 R），否则提示\"蓝图子区域被分割\"；" +
+                        "地基由游戏提示后按 Shift+F 补。");
+            ShieldPlannerUI.SetStatus($"全球蓝图已打开：共 {dirs.Count} 盾（赤道附近 + 0° 旋转粘贴，Shift+F 补地基）");
+            ShieldPlannerUI.ShowBanner("全球蓝图粘贴：光标放赤道附近 + 保持 0° 旋转（勿按 R），地基按 Shift+F", 10f);
         }
     }
 }
@@ -381,5 +539,5 @@ public static class PluginInfo
 {
     public const string PLUGIN_GUID = "dsp.shieldplanner";
     public const string PLUGIN_NAME = "DSP ShieldPlanner";
-    public const string PLUGIN_VERSION = "0.5.0";
+    public const string PLUGIN_VERSION = "0.6.0";
 }

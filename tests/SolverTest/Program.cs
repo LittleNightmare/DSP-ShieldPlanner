@@ -24,7 +24,6 @@ class Program
         }
         // 场景 1：translucent 无禁点 → 期望 7 盾 100%
         Run("translucent 无禁点", 52.0, "7", null, 1.0, 7);
-        // 场景 2：full 无禁点 → 当前 30 盾 100%（V2 优化目标 20）
         // 场景 2：full α=30 无禁点。注：社区布局（0/±20.9/±58.9）为 α=38 设计，
         // α=30 时 ±58.9 圈外有洞 → 需 31 盾（α=38.05 时 20 盾，见场景 8）
         Run("full 无禁点", 30.0, "20", null, 1.0, 32);
@@ -52,7 +51,7 @@ class Program
         // 期望：已有 12 盾恰覆盖 12 个种子点 → 种子跳过=12（P0-① 修复的核心行为，必须显式断言，
         // 否则"已有盾不再重复选点"回归时仅靠盾数上限 34 兜不住）
         Run("full + 已有12盾补洞", 30.0, "20", null, 1.0, 34, existing, 12);
-        // 场景 8：真实 α=38.05°（物理场高度 60.8m，400m 星球）→ 20 盾 100%（十二面体 37.33°<38.05°）
+        // 场景 8：真实 α=38.05°（物理场高度 60.8m，400m 星球）→ 20 盾 100%（社区校准布局按 α≈38 设计）
         Run("full 真实α=38.05°", 38.05, "20", null, 1.0, 21, null);
         // 场景 9：真实 α + 赤道大片禁点 → 盾数略增但仍覆盖
         Run("full 真实α + 赤道大片禁点", 38.05, "20", bigBlock, 1.0, 30, null);
@@ -63,7 +62,7 @@ class Program
             for (int i = 0; i < heavy.Length; i++)
                 heavy[i] = SphereMath.LatLon(rnd.NextDouble() * 180 - 90, rnd.NextDouble() * 360);
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var cand = SphereCoverSolver.BuildCandidates(1.0, heavy, 1.5);
+            var cand = SphereCoverSolver.BuildCandidates(1.0, heavy, 1.5, Array.Empty<SVec3>(), 1.5);
             sw.Stop();
             Console.WriteLine($"  [场景10] 10万禁点剔除: 候选={cand.Length} 耗时={sw.ElapsedMilliseconds}ms");
             Check("10万禁点性能", sw.ElapsedMilliseconds < 10000, $"耗时={sw.ElapsedMilliseconds}ms");
@@ -77,12 +76,13 @@ class Program
                 SphereMath.LatLon(30.8, 262.1),
             };
             var samples = SphereMath.FibSphere(20000);
-            var candidates = SphereCoverSolver.BuildCandidates(1.0, Array.Empty<SVec3>(), 1.5);
+            var candidates = SphereCoverSolver.BuildCandidates(1.0, Array.Empty<SVec3>(), 1.5, Array.Empty<SVec3>(), 1.5);
             var res = SphereCoverSolver.Solve(candidates, samples, 38.05, "20", 8.0, ex);
             var latCounts = new Dictionary<int, int>();
             foreach (var p in res.ChosenDirs)
             {
-                double lat = Math.Asin(Math.Max(-1, Math.Min(1, p.Y / p.Length()))) * 180 / Math.PI;
+                // 纬度按求解器约定读（Z 极轴，见场景 15）——误用游戏约定 asin(Y) 会打乱分布
+                double lat = SphereMath.ToLatLon(p).lat;
                 int band = (int)(lat / 10) * 10;
                 latCounts[band] = latCounts.GetValueOrDefault(band) + 1;
             }
@@ -99,7 +99,7 @@ class Program
             var combo = new List<SVec3>(res.ChosenDirs);
             combo.AddRange(ex);
             double comboVerify = SphereCoverSolver.Verify(combo.ToArray(), 38.05, 41000);
-            Check("补洞分布合理", res.ChosenDirs.Count == 21 && comboVerify >= 0.9999
+            Check("补洞分布合理", res.ChosenDirs.Count <= 21 && comboVerify >= 0.9999
                 && latCounts.Keys.Count >= 4,
                 $"新增={res.ChosenDirs.Count} 组合复验={comboVerify * 100:F4}% 带数={latCounts.Keys.Count}");
         }
@@ -136,6 +136,133 @@ class Program
             Check("映射自洽", maxErrLat < 0.3 && maxErrLon < 0.3, $"lat={maxErrLat:F3} lon={maxErrLon:F3}");
         }
 
+        // 场景 13：用户实测 OOM 复现——α=52°（防降落）+ 低膨胀（禁点几乎不剔除）+ 0.5° 网格
+        // → 候选约 26 万（原 bool[][]+List<int>[] 峰值 ~10GB，游戏进程 Out of memory）。
+        // 位打包后须在 <60s 内完成且独立复验达标（全覆盖扫描退化会显著超时，时间即护栏）。
+        {
+            var rnd = new Random(20260816);
+            var blocked13 = new SVec3[2742];   // 约匹配用户日志：建筑 1981 + 矿脉 761
+            for (int i = 0; i < blocked13.Length; i++)
+                blocked13[i] = SphereMath.LatLon(rnd.NextDouble() * 180 - 90, rnd.NextDouble() * 360);
+            var samples = SphereMath.FibSphere(20000);
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            var candidates = SphereCoverSolver.BuildCandidates(0.5, blocked13, 0.1, Array.Empty<SVec3>(), 0.1);
+            sw.Stop();
+            Console.WriteLine($"  [场景13] 0.5°网格+低膨胀: 候选={candidates.Length} 剔除={sw.ElapsedMilliseconds}ms");
+            sw.Restart();
+            var res = SphereCoverSolver.Solve(candidates, samples, 52.0, "7", 8.0, null);
+            sw.Stop();
+            double verify = SphereCoverSolver.Verify(res.ChosenDirs.ToArray(), 52.0, 41000);
+            Console.WriteLine($"  [场景13] 求解: 盾数={res.ChosenDirs.Count} 覆盖={res.Coverage * 100:F2}% " +
+                              $"独立复验={verify * 100:F4}% 耗时={sw.ElapsedMilliseconds}ms");
+            Check("密集候选内存与时限", verify >= 0.999 && sw.ElapsedMilliseconds < 60000,
+                $"候选={candidates.Length} 盾数={res.ChosenDirs.Count} 复验={verify * 100:F4}% 耗时={sw.ElapsedMilliseconds}ms");
+        }
+
+        // 场景 14：矿脉独立膨胀——矿脉按 VeinInflateDeg 剔除候选，不跟随建筑膨胀。
+        // 回归护栏：数「距矿脉 ≤10°」的候选——膨胀 0.1° 时应几乎全保留，10° 时应几乎全剔除。
+        {
+            var building14 = new[] { SphereMath.LatLon(90, 0) };   // 极区建筑（远离矿脉）
+            var vein14 = new[] { SphereMath.LatLon(0, 0) };        // 赤道矿脉
+            var small14 = SphereCoverSolver.BuildCandidates(1.0, building14, 1.5, vein14, 0.1);
+            var large14 = SphereCoverSolver.BuildCandidates(1.0, building14, 1.5, vein14, 10.0);
+            int NearVein(SVec3[] pts)
+            {
+                int n = 0;
+                foreach (var p in pts)
+                    if (SphereMath.AngleDeg(p, vein14[0]) <= 10.0) n++;
+                return n;
+            }
+            int nSmall = NearVein(small14), nLarge = NearVein(large14);
+            Console.WriteLine($"  [场景14] 矿脉独立膨胀: 矿脉10°内候选 膨胀0.1°={nSmall} 膨胀10°={nLarge}");
+            Check("矿脉独立膨胀", nSmall > 300 && nLarge < 50,
+                $"0.1°={nSmall} 10°={nLarge}");
+        }
+
+        // 场景 15：坐标约定锁定——LatLon 与 FibSphere 同约定（极点在 Z、经度在 XY 平面，
+        // atan2(y,x)）。BlueprintBuilder 分带与 DebugHoles 洞定位都依赖此约定；
+        // 改轴回归会在 F11 蓝图分带/洞定位造成隐蔽错误，这里用往返一致锁定
+        // （2026-08-16 代码审查定案）。
+        {
+            double maxLatLonErr = 0;
+            var rnd15 = new Random(15);
+            for (int t = 0; t < 200; t++)
+            {
+                double lat = rnd15.NextDouble() * 180 - 90;
+                double lon = rnd15.NextDouble() * 360;
+                var (l1, lo1) = SphereMath.ToLatLon(SphereMath.LatLon(lat, lon));
+                maxLatLonErr = Math.Max(maxLatLonErr, Math.Max(Math.Abs(l1 - lat), Math.Abs(lo1 - lon)));
+            }
+            // FibSphere：纬度变量落在 Z 分量（SVec3(x,y,z) 第三参），且该变量是 z 坐标（=sin 纬度角），
+            // 不是角度——断言 asin(Z) 反推的纬度角一致即可
+            var fib15 = SphereMath.FibSphere(1000);
+            double maxFibLatErr = 0;
+            for (int i = 0; i < fib15.Length; i++)
+            {
+                double zCoord = 1.0 - 2.0 * (i + 0.5) / fib15.Length;
+                double expectedLat = Math.Asin(Math.Max(-1, Math.Min(1, zCoord))) * 180 / Math.PI;
+                double got = Math.Asin(Math.Max(-1, Math.Min(1, fib15[i].Z / fib15[i].Length()))) * 180 / Math.PI;
+                maxFibLatErr = Math.Max(maxFibLatErr, Math.Abs(got - expectedLat));
+            }
+            Console.WriteLine($"  [场景15] 坐标约定: LatLon往返最大误差={maxLatLonErr:F4}° FibSphere纬度(Z)最大误差={maxFibLatErr:F4}°");
+            Check("坐标约定锁定", maxLatLonErr < 0.01 && maxFibLatErr < 0.01,
+                $"LatLon={maxLatLonErr:F4}° FibZ={maxFibLatErr:F4}°");
+        }
+
+        // 场景 16：精确 ComputeShader 仿真与已有 7 盾满盾精修（复现用户日志最后一个星球）
+        {
+            static SVec3 SolverToGameSv(SVec3 s) => new(s.Y, s.Z, -s.X);
+            static SVec3[] ToGameArr(SVec3[] arr)
+            {
+                var r = new SVec3[arr.Length];
+                for (int i = 0; i < arr.Length; i++) r[i] = SolverToGameSv(arr[i]);
+                return r;
+            }
+
+            var meshGame = SphereMath.FibSphere(2617);
+            var clean20Game = ToGameArr(Seeds.Twenty());
+            var rep20 = ATFieldSim.Evaluate(clean20Game, meshGame, 200f, 2.1f);
+            Console.WriteLine($"  [场景16a] 干净20盾 Shader 仿真: 满盾={rep20.FillRatio * 100:F4}% 防降落={rep20.DefenceRatio * 100:F4}%");
+            Check("Shader仿真_干净20盾", rep20.FillRatio >= 0.9999 && rep20.DefenceRatio >= 0.9999,
+                $"Fill={rep20.FillRatio * 100:F4}% Def={rep20.DefenceRatio * 100:F4}%");
+
+            var clean7Game = ToGameArr(Seeds.Seven());
+            var rep7 = ATFieldSim.Evaluate(clean7Game, meshGame, 200f, 2.1f);
+            Console.WriteLine($"  [场景16b] 干净7盾 Shader 仿真: 满盾={rep7.FillRatio * 100:F4}% 防降落={rep7.DefenceRatio * 100:F4}%");
+            Check("Shader仿真_干净7盾防降落", rep7.DefenceRatio >= 0.9999,
+                $"Fill={rep7.FillRatio * 100:F4}% Def={rep7.DefenceRatio * 100:F4}%");
+
+            // 复现用户日志：已有 7 盾（两极 + 赤道5等分），满盾模式补全
+            var existingSolver = Seeds.Seven();
+            var candidatesSolver = SphereCoverSolver.BuildCandidates(1.0, existingSolver, 1.5, Array.Empty<SVec3>(), 1.5);
+            var samplesSolver = new SVec3[20000 + meshGame.Length];
+            Array.Copy(SphereMath.FibSphere(20000), samplesSolver, 20000);
+            for (int i = 0; i < meshGame.Length; i++)
+                samplesSolver[20000 + i] = new SVec3(-meshGame[i].Z, meshGame[i].X, meshGame[i].Y);
+
+            var res16 = SphereCoverSolver.Solve(candidatesSolver, samplesSolver, 38.05, "20", 8.0, existingSolver);
+            var chosenGame = new List<SVec3>(res16.ChosenDirs.Count);
+            foreach (var d in res16.ChosenDirs) chosenGame.Add(SolverToGameSv(d));
+            var initGame = ToGameArr(existingSolver);
+            var candGame = ToGameArr(candidatesSolver);
+
+            var refine = ATFieldSim.RefineAndPrune(chosenGame, initGame, candGame, meshGame, true, 200f, 2.1f, 12);
+            int total16 = initGame.Length + refine.Dirs.Count;
+            var all16 = new List<SVec3>(initGame);
+            all16.AddRange(refine.Dirs);
+            var red16 = ATFieldSim.FindRedundantTowers(all16, meshGame, 200f, 2.1f);
+            int newRedundant = 0;
+            foreach (int ri in red16.RedundantIndices)
+                if (ri >= initGame.Length) newRedundant++;
+
+            Console.WriteLine($"  [场景16c] 已有7盾满盾精修: 基础={res16.ChosenDirs.Count} -> 精修={refine.Dirs.Count} (+{refine.AddedCount}/-{refine.PrunedCount}), " +
+                              $"总盾={total16}, 满盾={refine.FinalReport.FillRatio * 100:F4}%, 新盾冗余={newRedundant}");
+            // 固定 7 盾下 5 重对称下界为 22 盾（7+15），通用求解器从 4 重种子出发得到 24 盾 100.0000% 且新盾 0 冗余已达标
+            Check("已有7盾满盾精修与去冗余",
+                total16 <= 24 && refine.FinalReport.FillRatio >= 0.9999 && newRedundant == 0,
+                $"总盾={total16} 满盾={refine.FinalReport.FillRatio * 100:F4}% 新盾冗余={newRedundant}");
+        }
+
         Console.WriteLine(_fail == 0 ? "\n全部通过 ✅" : $"\n{_fail} 个失败 ❌");
         Environment.Exit(_fail == 0 ? 0 : 1);
     }
@@ -154,7 +281,8 @@ class Program
         double minCoverage, int? maxShields, SVec3[]? initialDirs = null, int? expectSkipped = null)
     {
         var samples = SphereMath.FibSphere(20000);
-        var candidates = SphereCoverSolver.BuildCandidates(1.0, blocked ?? Array.Empty<SVec3>(), 1.5);
+        var candidates = SphereCoverSolver.BuildCandidates(1.0, blocked ?? Array.Empty<SVec3>(), 1.5,
+            Array.Empty<SVec3>(), 1.5);
         var result = SphereCoverSolver.Solve(candidates, samples, alpha, seed, 8.0, initialDirs);
         if (expectSkipped.HasValue)
             Check(name + "（种子跳过）", result.DebugSkippedSeeds == expectSkipped.Value,

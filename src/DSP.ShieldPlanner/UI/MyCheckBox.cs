@@ -9,9 +9,10 @@ namespace DSP.ShieldPlanner.UI;
 /// 三轮清理未净，2026-08-09 定案改为纯代码构建，视觉与功能等效。</summary>
 public class MyCheckBox : MonoBehaviour
 {
-    private const float BoxSize = 22f;
+    private const float BoxSize = 20f;
     private const float CheckInset = 4f;
-    private const float LabelGap = 6f;
+    private const float LabelGap = 8f;
+    private const float RowHeight = 26f;
 
     public RectTransform rectTrans = null!;
     public Image checkImage = null!;
@@ -24,10 +25,10 @@ public class MyCheckBox : MonoBehaviour
 
     private static readonly Color BoxColor = new(1f, 1f, 1f, 100f / 255f);
     private static readonly Color CheckColor = new(1f, 1f, 1f, 1f);
-    private static readonly Color TextColor = new(178f / 255f, 178f / 255f, 178f / 255f, 168f / 255f);
+    private static readonly Color TextColor = new(215f / 255f, 215f / 255f, 215f / 255f, 225f / 255f);
     private static readonly Color DimColor = new(0.5f, 0.5f, 0.5f, 0.5f);
 
-    public static MyCheckBox CreateCheckBox(float x, float y, RectTransform parent, string label = "", int fontSize = 16)
+    public static MyCheckBox CreateCheckBox(float x, float y, RectTransform parent, string label = "", int fontSize = 15)
     {
         var go = new GameObject("sp-checkbox", typeof(RectTransform), typeof(Image), typeof(Button));
         var cb = go.AddComponent<MyCheckBox>();
@@ -39,12 +40,12 @@ public class MyCheckBox : MonoBehaviour
         cb._button = go.GetComponent<Button>();
         cb._button.transition = Selectable.Transition.None;
 
-        // 方框
+        // 方框（与 26px 行高垂直居中对齐：top = 3）
         var boxGo = new GameObject("box", typeof(RectTransform), typeof(Image));
         cb._boxImage = boxGo.GetComponent<Image>();
         cb._boxImage.color = BoxColor;
         cb._boxImage.raycastTarget = false;
-        var boxRect = UIUtil.NormalizeTopLeft(cb._boxImage, 0f, 0f, cb.rectTrans);
+        var boxRect = UIUtil.NormalizeTopLeft(cb._boxImage, 0f, (RowHeight - BoxSize) * 0.5f, cb.rectTrans);
         boxRect.sizeDelta = new Vector2(BoxSize, BoxSize);
 
         // 勾选图
@@ -55,8 +56,8 @@ public class MyCheckBox : MonoBehaviour
         var checkRect = UIUtil.NormalizeTopLeft(cb.checkImage, CheckInset, CheckInset, boxRect);
         checkRect.sizeDelta = new Vector2(BoxSize - CheckInset * 2f, BoxSize - CheckInset * 2f);
 
-        // 标签（AddText 克隆游戏文本后已换微软雅黑，无辉光）
-        cb.labelText = UIUtil.AddText(BoxSize + LabelGap, 0f, cb.rectTrans, "", fontSize);
+        // 标签（固定 26px 行高 MiddleLeft，与方框像素级对齐）
+        cb.labelText = UIUtil.AddText(BoxSize + LabelGap, 0f, cb.rectTrans, "", fontSize, 0f, RowHeight, TextAnchor.MiddleLeft);
         cb.labelText.color = TextColor;
         cb.labelText.raycastTarget = false;
 
@@ -73,10 +74,9 @@ public class MyCheckBox : MonoBehaviour
 
     private void UpdateLabelTextWidth()
     {
-        var labelWidth = labelText.preferredWidth;
-        var labelHeight = labelText.preferredHeight + 8f;
-        labelText.rectTransform.sizeDelta = new Vector2(labelWidth, labelHeight);
-        rectTrans.sizeDelta = new Vector2(BoxSize + LabelGap + labelWidth, Mathf.Max(BoxSize, labelHeight));
+        var labelWidth = labelText.preferredWidth + 4f;
+        labelText.rectTransform.sizeDelta = new Vector2(labelWidth, RowHeight);
+        rectTrans.sizeDelta = new Vector2(BoxSize + LabelGap + labelWidth, RowHeight);
     }
 
     public bool Checked

@@ -50,39 +50,52 @@ public static class UIUtil
         return rect;
     }
 
-    /// <summary>文本（克隆自制造台窗口状态文本 + 换微软雅黑清辉光）。</summary>
-    public static Text AddText(float x, float y, RectTransform parent, string label, int fontSize = 14)
+    /// <summary>文本（克隆自制造台窗口状态文本 + 清除 Localizer/辉光并换微软雅黑）。
+    /// maxWidth &gt; 0 时自动换行并限定宽度；否则单行溢出。</summary>
+    public static Text AddText(float x, float y, RectTransform parent, string label, int fontSize = 14,
+        float maxWidth = 0f, float height = 0f, TextAnchor alignment = TextAnchor.MiddleLeft)
     {
         var src = UIRoot.instance.uiGame.assemblerWindow.stateText;
         var txt = Object.Instantiate(src);
         txt.gameObject.name = "sp-label";
+        var loc = txt.GetComponent<Localizer>();
+        if (loc != null) Object.DestroyImmediate(loc);
         StripTextFx(txt.gameObject);          // 源文本自带辉光，放大后发糊
         ApplyTextFont(txt, fontSize);         // 换系统字体（材质级辉光根治）
         txt.text = label;
         txt.color = new Color(0.9f, 0.9f, 0.9f, 0.78f);
-        txt.alignment = TextAnchor.MiddleLeft;
+        txt.alignment = alignment;
         txt.fontSize = fontSize;
-        txt.rectTransform.sizeDelta = new Vector2(txt.preferredWidth + 8f, txt.preferredHeight + 8f);
+        if (maxWidth > 0f)
+        {
+            txt.horizontalOverflow = HorizontalWrapMode.Wrap;
+            txt.verticalOverflow = VerticalWrapMode.Overflow;
+            txt.rectTransform.sizeDelta = new Vector2(maxWidth, height > 0f ? height : txt.preferredHeight + 6f);
+        }
+        else
+        {
+            txt.horizontalOverflow = HorizontalWrapMode.Overflow;
+            txt.verticalOverflow = VerticalWrapMode.Overflow;
+            txt.rectTransform.sizeDelta = new Vector2(txt.preferredWidth + 8f, height > 0f ? height : txt.preferredHeight + 4f);
+        }
         NormalizeTopLeft(txt, x, y, parent);
         return txt;
     }
 
-    /// <summary>按钮（克隆自统计面板 CPU 按钮；文字换微软雅黑清辉光）。</summary>
+    /// <summary>按钮（克隆自统计面板 CPU 按钮；清除 Localizer 并换微软雅黑清辉光）。</summary>
     public static UIButton AddButton(float x, float y, float width, RectTransform parent, string text,
-        int fontSize = 16, UnityAction? onClick = null)
+        int fontSize = 16, UnityAction? onClick = null, float height = 34f,
+        string? tipTitle = null, string? tipText = null)
     {
         var panel = UIRoot.instance.uiGame.statWindow.performancePanelUI;
         var btn = Object.Instantiate(panel.cpuActiveButton);
         btn.gameObject.name = "sp-button";
         var rect = NormalizeTopLeft(btn, x, y, parent);
-        rect.sizeDelta = new Vector2(width, rect.sizeDelta.y);
-        var l = btn.transform.Find("button-text")?.GetComponent<Localizer>();
-        var t = btn.transform.Find("button-text")?.GetComponent<Text>();
-        if (l != null)
-        {
-            l.stringKey = text;
-            l.translation = text;
-        }
+        rect.sizeDelta = new Vector2(width, height);
+        var btnTextObj = btn.transform.Find("button-text");
+        var l = btnTextObj?.GetComponent<Localizer>();
+        if (l != null) Object.DestroyImmediate(l);
+        var t = btnTextObj?.GetComponent<Text>();
         if (t != null)
         {
             StripTextFx(t.gameObject);        // 按钮文字自带阴影/描边，放大后发糊
@@ -91,8 +104,16 @@ public static class UIUtil
             t.fontSize = fontSize;
             t.color = new Color(1f, 1f, 1f, 0.9f);
             t.fontStyle = FontStyle.Normal;
+            t.alignment = TextAnchor.MiddleCenter;
         }
         btn.tips = new UIButton.TipSettings();
+        if (!string.IsNullOrEmpty(tipTitle) || !string.IsNullOrEmpty(tipText))
+        {
+            btn.tips.topLevel = true;
+            btn.tips.tipTitle = tipTitle ?? text;
+            btn.tips.tipText = tipText ?? "";
+            btn.UpdateTip();
+        }
         btn.button.onClick.RemoveAllListeners();
         if (onClick != null) btn.button.onClick.AddListener(onClick);
         return btn;
