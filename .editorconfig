@@ -1,0 +1,14 @@
+# DSP-ShieldPlanner 统一编辑器配置（Visual Studio / VS Code / dotnet format）
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+indent_style = space
+indent_size = 4
+# 项目约定：文件级命名空间（file-scoped namespaces）
+csharp_style_namespace_declarations = file_scoped:suggestion

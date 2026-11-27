@@ -27,9 +27,6 @@ public struct SVec3
     public static float Dot(SVec3 a, SVec3 b)
         => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
 
-    public static SVec3 operator -(SVec3 a, SVec3 b)
-        => new SVec3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
-
     public static float DistanceSquared(SVec3 a, SVec3 b)
     {
         float dx = a.X - b.X, dy = a.Y - b.Y, dz = a.Z - b.Z;
@@ -134,7 +131,6 @@ public static class Seeds
         return s.ToArray();
     }
 
-    /// <summary>正十二面体顶点（20 点最优，覆盖半径 29.62°）。</summary>
     /// <summary>
     /// 20 盾布局 = 社区全球蓝图校准布局（0.10.29 全球20盾+信号塔，实测定标）：
     /// 纬圈 {0°, ±20.9°, ±58.9°}，每圈 4 盾（经度 90° 等分），
@@ -198,6 +194,14 @@ public sealed class SphereBucketIndex
     public List<int> Query(SVec3 center, double radiusDeg)
     {
         var result = new List<int>();
+        QueryInto(center, radiusDeg, result);
+        return result;
+    }
+
+    /// <summary>零分配变体：结果追加到调用方提供的列表（调用方负责 Clear/复用）。
+    /// 高频场景（如为每个候选点查覆盖采样）必须用本方法，避免海量临时 List 引发 GC/OOM。</summary>
+    public void QueryInto(SVec3 center, double radiusDeg, List<int> result)
+    {
         float r = SphereMath.ChordOf(radiusDeg);
         float cell = 2.0f / _n;
         float diag = cell * 1.7320508f;   // 桶对角线（保证不漏桶）
@@ -219,6 +223,5 @@ public sealed class SphereBucketIndex
                             result.Add(idx);
                     }
                 }
-        return result;
     }
 }

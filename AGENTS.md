@@ -17,6 +17,7 @@ places shields or opens a game-native global blueprint on the main thread.
 ## STRUCTURE
 
 ```text
+DSP.ShieldPlanner.sln        # root solution covering all four maintained projects
 src/
   DSP.ShieldPlanner.Solver/  # netstandard2.0, pure zero-dependency algorithm
   DSP.ShieldPlanner/         # net472 BepInEx/Unity/game integration
@@ -68,7 +69,8 @@ reference/                   # ignored third-party mod source used as evidence
 - Unity/game objects are main-thread-only: `Snapshot` -> `Task.Run(Compute)` -> `Finalize`.
 - Data handoff types use public fields (`PlannerOptions`, `PlanSnapshot`, `CoverResult`).
 - Use `System.Math` in the solver and Unity `Mathf` in game-facing code.
-- There is no solution file, CI workflow, test framework, linter, or packaging pipeline.
+- The root `DSP.ShieldPlanner.sln` organizes all maintained projects for Visual Studio browsing and building.
+- There is no CI workflow, test framework, linter, or packaging pipeline.
 
 ## ANTI-PATTERNS (THIS PROJECT)
 
@@ -90,6 +92,7 @@ reference/                   # ignored third-party mod source used as evidence
 ## COMMANDS
 
 ```bash
+dotnet build DSP.ShieldPlanner.sln -c Release   # 整个解决方案（四项目）
 dotnet build src/DSP.ShieldPlanner/DSP.ShieldPlanner.csproj -c Release
 dotnet run --project tests/SolverTest -c Release
 bash scripts/build-deploy.sh  # external deploy; close the game first
@@ -100,5 +103,5 @@ bash scripts/build-deploy.sh  # external deploy; close the game first
 - A fresh clone needs local game assemblies in `assemblies/`; the mod project publicizes `Assembly-CSharp`.
 - `SolverTest` targets .NET 10. `SOLVER_DEBUG=1` switches to its bucket-index debug harness.
 - `BpInspect` is not a portable test: its project references a hardcoded `D:\Steam\...\Managed` path.
-- `scripts/build-deploy.sh` probes a nonexistent `.sln`, then builds the project-file fallback.
+- `scripts/build-deploy.sh` deliberately skips the root solution (would drag in machine-specific `BpInspect`) and builds the mod project directly.
 - Codegraph includes large reference/decompiled corpora; scope queries to tracked maintained code.

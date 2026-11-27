@@ -41,6 +41,11 @@ public static class FactoryScanner
             var p = ppool[i];
             if (p.protoId <= 0) continue;
             if (excludeProtoIds != null && excludeProtoIds.Contains(p.protoId)) continue;
+            if (minBuildSize > 1)
+            {
+                int size = GetBuildSize(p.protoId);
+                if (size < minBuildSize) continue;
+            }
             if (p.pos.sqrMagnitude > 0.01f)
                 result.Add(p.pos.normalized);
         }

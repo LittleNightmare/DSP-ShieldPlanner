@@ -23,9 +23,25 @@ public sealed class CoverResult
 /// <summary>
 /// 球面覆盖求解器：种子布局 → 种子修复 → 松弛 → 贪心补漏 → 删除测试。
 /// 纯 C# 实现，不依赖游戏 API，可脱离游戏单测。
+/// 内存布局：候选 × 采样覆盖关系用【平铺 ulong 位块】表示（1 bit/采样点）。
+/// ⚠️ 2026-08-16 OOM 修复：原 bool[][] + List<int>[] 在 26 万候选（α=52°+低膨胀+0.5° 网格）
+/// 时构建期峰值 ~10GB，游戏进程直接 Out of memory；位打包后同场景 ~0.75GB 且构建零分配
+/// （复用 QueryInto 缓冲区，不产生海量临时 List）。
 /// </summary>
 public static class SphereCoverSolver
 {
+    /// <summary>采样点按 64 位分块所需的块数。</summary>
+    private static int Words(int sampleCount) => (sampleCount + 63) >> 6;
+
+    /// <summary>SWAR 位计数（netstandard2.0 无 BitOperations）。</summary>
+    private static int PopCount(ulong x)
+    {
+        x = x - ((x >> 1) & 0x5555555555555555UL);
+        x = (x & 0x3333333333333333UL) + ((x >> 2) & 0x3333333333333333UL);
+        x = (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FUL;
+        return (int)((x * 0x0101010101010101UL) >> 56);
+    }
+
     /// <summary>
     /// 求解球面覆盖。
     /// </summary>
@@ -38,48 +54,57 @@ public static class SphereCoverSolver
     public static CoverResult Solve(SVec3[] candidates, SVec3[] samples, double alphaDeg,
         string? seedName = null, double seedRepairDeg = 8.0, SVec3[]? initialDirs = null)
     {
-        float r = SphereMath.ChordOf(alphaDeg);
+        int words = Words(samples.Length);
         var bucket = new SphereBucketIndex(samples, 3);
 
-        // 每个候选点覆盖的采样点索引
-        var coverLists = new List<int>[candidates.Length];
-        for (int i = 0; i < candidates.Length; i++)
-            coverLists[i] = bucket.Query(candidates[i], alphaDeg);
-
-        var coverMasks = new bool[candidates.Length][];
+        // 每个候选点覆盖的采样点掩码：平铺单块 ulong[候选数 × 块数]。
+        // 直接桶查询填位（复用 scratch，零分配），不建 coverLists——它是旧 OOM 的另一半来源。
+        var masks = new ulong[candidates.Length * words];
+        var scratch = new List<int>();
         for (int i = 0; i < candidates.Length; i++)
         {
-            var m = new bool[samples.Length];
-            foreach (int j in coverLists[i]) m[j] = true;
-            coverMasks[i] = m;
+            scratch.Clear();
+            bucket.QueryInto(candidates[i], alphaDeg, scratch);
+            int b = i * words;
+            foreach (int j in scratch) masks[b + (j >> 6)] |= 1UL << (j & 63);
         }
 
-        var uncovered = new bool[samples.Length];
-        for (int j = 0; j < uncovered.Length; j++) uncovered[j] = true;
+        var uncovered = new ulong[words];
+        for (int w = 0; w < words; w++) uncovered[w] = ~0UL;
+        // 末块超出 samples.Length 的假位必须清 0，否则被当作永不覆盖的洞（贪心无法收敛）
+        int tail = samples.Length & 63;
+        if (tail != 0) uncovered[words - 1] &= (1UL << tail) - 1UL;
+
         var chosen = new List<int>();
-        var nCov = new bool[samples.Length];
-        SphereBucketIndex? initBucket = null;   // 阶段 0 建桶；阶段 3 同步时还要用（已有盾覆盖不能丢）
+        var nCov = new ulong[words];
 
         // ---- 阶段 0：初始覆盖源（已有护盾）----
+        var initMask = new ulong[words];      // 持久化记录已有盾覆盖掩码（阶段 3/5 必须合并，否则会丢已有盾）
         if (initialDirs != null && initialDirs.Length > 0)
         {
-            initBucket = new SphereBucketIndex(samples, 16);
+            var initBucket = new SphereBucketIndex(samples, 16);
+            var initScratch = new List<int>();
             foreach (var dir in initialDirs)
             {
-                foreach (int j in initBucket.Query(dir, alphaDeg))
+                initScratch.Clear();
+                initBucket.QueryInto(dir, alphaDeg, initScratch);
+                foreach (int j in initScratch)
                 {
-                    nCov[j] = true;
-                    uncovered[j] = false;
+                    int w = j >> 6;
+                    ulong bit = 1UL << (j & 63);
+                    initMask[w] |= bit;
+                    nCov[w] |= bit;
+                    uncovered[w] &= ~bit;
                 }
             }
         }
 
-        int GainOf(int c)
+        int GainOf(int i)
         {
+            int b = i * words;
             int g = 0;
-            var m = coverMasks[c];
-            for (int j = 0; j < m.Length; j++)
-                if (m[j] && uncovered[j]) g++;
+            for (int w = 0; w < words; w++)
+                g += PopCount(masks[b + w] & uncovered[w]);
             return g;
         }
 
@@ -128,126 +153,140 @@ public static class SphereCoverSolver
                 if (best >= 0 && GainOf(best) > 0 && !chosen.Contains(best))
                 {
                     chosen.Add(best);
-                    var m = coverMasks[best];
-                    for (int j = 0; j < m.Length; j++)
-                        if (m[j]) { nCov[j] = true; uncovered[j] = false; }
+                    int b = best * words;
+                    for (int w = 0; w < words; w++)
+                    {
+                        ulong m = masks[b + w];
+                        nCov[w] |= m;
+                        uncovered[w] &= ~m;
+                    }
                 }
             }
         }
 
-        // ---- 阶段 3：松弛优化（先于贪心，回收吸附误差）----
+        // ---- 阶段 3：松弛优化（先于贪心，回收吸附误差；始终计入已有盾 initMask）----
         bool improved = true;
         var stree = new SphereBucketIndex(candidates, 2);
+        var others = new ulong[words];
         while (improved)
         {
             improved = false;
-            bool[] curCov = new bool[samples.Length];
-            foreach (int c in chosen)
-            {
-                var m = coverMasks[c];
-                for (int j = 0; j < m.Length; j++) if (m[j]) curCov[j] = true;
-            }
             for (int i = 0; i < chosen.Count; i++)
             {
                 int c = chosen[i];
-                // 去掉 c 后仍未覆盖的集合
-                var others = new bool[samples.Length];
-                for (int j = 0; j < samples.Length; j++) others[j] = curCov[j] && !coverMasks[c][j];
+                // 其余新盾 + 已有盾合并为 others（修复：旧 curCov & ~masks[c] 既丢已有盾又清重叠位）
+                Array.Copy(initMask, others, words);
+                for (int j = 0; j < chosen.Count; j++)
+                {
+                    if (j == i) continue;
+                    int jb = chosen[j] * words;
+                    for (int w = 0; w < words; w++) others[w] |= masks[jb + w];
+                }
+                int cb = c * words;
                 int bestAlt = c;
                 int bestCnt = 0;
-                for (int j = 0; j < samples.Length; j++)
-                    if (coverMasks[c][j] && !others[j]) bestCnt++;
+                for (int w = 0; w < words; w++)
+                    bestCnt += PopCount(masks[cb + w] & ~others[w]);
                 var near = stree.Query(candidates[c], 3.0);
                 foreach (int alt in near)
                 {
                     if (chosen.Contains(alt)) continue;
                     int cnt = 0;
-                    var m = coverMasks[alt];
-                    for (int j = 0; j < m.Length; j++)
-                        if (m[j] && !others[j]) cnt++;
+                    int ab = alt * words;
+                    for (int w = 0; w < words; w++)
+                        cnt += PopCount(masks[ab + w] & ~others[w]);
                     if (cnt > bestCnt) { bestCnt = cnt; bestAlt = alt; }
                 }
                 if (bestAlt != c)
                 {
                     chosen[i] = bestAlt;
                     improved = true;
-                    // 重算 curCov
-                    Array.Clear(curCov, 0, curCov.Length);
-                    foreach (int c2 in chosen)
-                    {
-                        var m = coverMasks[c2];
-                        for (int j = 0; j < m.Length; j++) if (m[j]) curCov[j] = true;
-                    }
                 }
             }
         }
 
-        // 同步 uncovered（⚠️ OpenCode 审查 P0-①：必须把已有盾覆盖（阶段 0 标记）合并回去——
-        // 否则贪心/删除测试只认新盾，会在已有盾覆盖区重复加点/误删）
-        for (int j = 0; j < uncovered.Length; j++) uncovered[j] = true;
-        Array.Clear(nCov, 0, nCov.Length);
+        // 同步 uncovered（新盾 chosen + 已有盾 initMask）
+        for (int w = 0; w < words; w++)
+        {
+            ulong m = initMask[w];
+            nCov[w] = m;
+            uncovered[w] = ~m;
+        }
+        if (tail != 0) uncovered[words - 1] &= (1UL << tail) - 1UL;
         foreach (int c in chosen)
         {
-            var m = coverMasks[c];
-            for (int j = 0; j < m.Length; j++)
-                if (m[j]) { nCov[j] = true; uncovered[j] = false; }
+            int b = c * words;
+            for (int w = 0; w < words; w++)
+            {
+                ulong m = masks[b + w];
+                nCov[w] |= m;
+                uncovered[w] &= ~m;
+            }
         }
-        if (initialDirs != null && initialDirs.Length > 0 && initBucket != null)
-            foreach (var dir in initialDirs)
-                foreach (int j in initBucket.Query(dir, alphaDeg))
-                {
-                    nCov[j] = true;
-                    uncovered[j] = false;
-                }
 
         // ---- 阶段 4：贪心补漏（活跃候选池）----
         var active = new List<int>();
         for (int i = 0; i < candidates.Length; i++) active.Add(i);
+        // 剩余未覆盖采样点计数（贪心提前终止判据：某候选一次覆盖全部剩余 → 立即结束）
+        int uncoveredCount = 0;
+        for (int w = 0; w < words; w++) uncoveredCount += PopCount(uncovered[w]);
         while (true)
         {
             bool any = false;
-            for (int j = 0; j < uncovered.Length; j++) if (uncovered[j]) { any = true; break; }
+            for (int w = 0; w < words; w++) if (uncovered[w] != 0) { any = true; break; }
             if (!any) break;
 
             int best = -1, bestGain = 0;
             var keep = new List<int>();
             foreach (int c in active)
             {
-                int g = 0;
-                var m = coverMasks[c];
-                for (int j = 0; j < m.Length; j++)
-                    if (m[j] && uncovered[j]) g++;
+                int g = GainOf(c);
                 if (g > 0)
                 {
                     keep.Add(c);
-                    if (g > bestGain) { bestGain = g; best = c; }
+                    if (g > bestGain)
+                    {
+                        bestGain = g;
+                        best = c;
+                        if (bestGain >= uncoveredCount) break;   // 已是最优（不可能更高）
+                    }
                 }
             }
             active = keep;
             if (bestGain == 0) break;
             chosen.Add(best);
-            var mm = coverMasks[best];
-            for (int j = 0; j < mm.Length; j++)
-                if (mm[j]) { nCov[j] = true; uncovered[j] = false; }
+            int bb = best * words;
+            for (int w = 0; w < words; w++)
+            {
+                ulong m = masks[bb + w];
+                nCov[w] |= m;
+                uncovered[w] &= ~m;
+            }
+            uncoveredCount -= bestGain;
         }
 
-        // ---- 阶段 5：删除测试 ----
+        // ---- 阶段 5：删除测试（必须合并已有盾 initMask，否则已有盾覆盖区内的冗余新盾永远删不掉）----
         bool removed = true;
+        var trial = new ulong[words];
         while (removed)
         {
             removed = false;
             for (int i = chosen.Count - 1; i >= 0; i--)
             {
                 bool full = true;
-                var trial = new bool[samples.Length];
+                Array.Copy(initMask, trial, words);
                 for (int j = 0; j < chosen.Count; j++)
                 {
                     if (j == i) continue;
-                    var m = coverMasks[chosen[j]];
-                    for (int k = 0; k < m.Length; k++) if (m[k]) trial[k] = true;
+                    int b = chosen[j] * words;
+                    for (int w = 0; w < words; w++) trial[w] |= masks[b + w];
                 }
-                for (int k = 0; k < trial.Length; k++)
-                    if (!trial[k]) { full = false; break; }
+                for (int w = 0; w < words; w++)
+                {
+                    // 末块要忽略超出 samples.Length 的假位（掩码从不置假位，这里只做防御性清义）
+                    ulong want = (w == words - 1 && tail != 0) ? (1UL << tail) - 1UL : 0xFFFFFFFFFFFFFFFFUL;
+                    if ((trial[w] & want) != want) { full = false; break; }
+                }
                 if (full)
                 {
                     chosen.RemoveAt(i);
@@ -268,9 +307,8 @@ public static class SphereCoverSolver
             var fine = SphereMath.FibSphere(41000);
             var fineBucket = new SphereBucketIndex(fine, 8);
             var fineCov = new bool[fine.Length];
-            if (initialDirs != null)
-                foreach (var dir in initialDirs)
-                    foreach (int j in fineBucket.Query(dir, alphaDeg)) fineCov[j] = true;
+            foreach (var dir in initialDirs)
+                foreach (int j in fineBucket.Query(dir, alphaDeg)) fineCov[j] = true;
             foreach (int c in chosen)
                 foreach (int j in fineBucket.Query(candidates[c], alphaDeg)) fineCov[j] = true;
 
@@ -313,10 +351,10 @@ public static class SphereCoverSolver
         {
             result.Chosen.Add(c);
             result.ChosenDirs.Add(candidates[c]);
-            var m = coverMasks[c];
-            for (int j = 0; j < m.Length; j++) if (m[j]) nCov[j] = true;
+            int b = c * words;
+            for (int w = 0; w < words; w++) nCov[w] |= masks[b + w];
         }
-        for (int j = 0; j < nCov.Length; j++) if (nCov[j]) covered++;
+        for (int w = 0; w < words; w++) covered += PopCount(nCov[w]);
         result.Coverage = (double)covered / samples.Length;
         return result;
     }
@@ -336,18 +374,34 @@ public static class SphereCoverSolver
         return (double)n / indep.Length;
     }
 
-    /// <summary>构建经纬网格候选点，剔除禁点膨胀区。</summary>
-    public static SVec3[] BuildCandidates(double gridDeg, SVec3[] blocked, double inflateDeg)
+    /// <summary>构建经纬网格候选点，剔除禁点膨胀区。
+    /// 建筑等禁点按 inflateDeg 剔除；矿脉按 veinInflateDeg 独立剔除（两套膨胀互不影响）。</summary>
+    public static SVec3[] BuildCandidates(double gridDeg, SVec3[] blocked, double inflateDeg,
+        SVec3[] veinBlocked, double veinInflateDeg)
     {
         var list = new List<SVec3>();
-        // 禁点分桶：O(候选×禁点) → O(候选)，传送带密集星球（几十万禁点）不卡
+        // 禁点分桶：O(候选×禁点) → O(候选)，传送带密集星球（几十万禁点）不卡。
+        // 命中判定走 QueryInto + 复用 scratch（每候选两次桶查询，零分配——与 Solve 掩码构建同口径）
         SphereBucketIndex? bIdx = blocked.Length > 0 ? new SphereBucketIndex(blocked, 16) : null;
+        SphereBucketIndex? vIdx = veinBlocked.Length > 0 ? new SphereBucketIndex(veinBlocked, 16) : null;
+        var scratch = new List<int>();
         for (double lat = -90; lat <= 90 + 1e-9; lat += gridDeg)
         {
             for (double lon = 0; lon < 360 - 1e-9; lon += gridDeg)
             {
                 var v = SphereMath.LatLon(lat, lon);
-                if (bIdx != null && bIdx.Query(v, inflateDeg).Count > 0) continue;
+                if (bIdx != null)
+                {
+                    scratch.Clear();
+                    bIdx.QueryInto(v, inflateDeg, scratch);
+                    if (scratch.Count > 0) continue;
+                }
+                if (vIdx != null)
+                {
+                    scratch.Clear();
+                    vIdx.QueryInto(v, veinInflateDeg, scratch);
+                    if (scratch.Count > 0) continue;
+                }
                 list.Add(v);
             }
         }

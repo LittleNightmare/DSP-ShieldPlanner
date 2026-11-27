@@ -1,6 +1,6 @@
 {
     "name": "DSPShieldPlanner",
-    "version_number": "0.5.0",
+    "version_number": "0.6.0",
     "website_url": "",
     "description": "戴森球计划 · 护盾规划器：读取星球真实数据，球面覆盖求解（护盾最省数量 / 避开建筑与矿脉），一键批量放置（代拍，绝对坐标）或生成全球蓝图粘贴，读官方防御覆盖度实测验证。\nDyson Sphere Program shield planner: solves spherical coverage for minimal shield count while avoiding buildings; one-click placement or global blueprint; verifies against the official defence-coverage ratio.",
     "dependencies": [
