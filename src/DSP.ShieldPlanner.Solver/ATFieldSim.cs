@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 namespace DSP.ShieldPlanner.Solver;
 
@@ -143,7 +144,7 @@ public static class ATFieldSim
 
     /// <summary>完整评估全部网格顶点，输出精确的 FillRatio 与 DefenceRatio。</summary>
     public static SimReport Evaluate(IReadOnlyList<SVec3> unitGameDirs, SVec3[] meshGameVerts,
-        float planetRadius = 200f, float k = 2.1f)
+        float planetRadius = 200f, float k = 2.1f, CancellationToken ct = default)
     {
         var report = new SimReport();
         if (meshGameVerts.Length == 0) return report;
@@ -174,6 +175,7 @@ public static class ATFieldSim
         long defSum = 0;
         for (int i = 0; i < meshGameVerts.Length; i++)
         {
+            if ((i & 255) == 0) ct.ThrowIfCancellationRequested();
             EvaluateVertex(meshGameVerts[i], gens, planetRadius, invHalfR, effK,
                 out int fillInt, out int defInt, out float fillF0, out float defF);
             fillSum += fillInt;
@@ -213,7 +215,8 @@ public static class ATFieldSim
         bool fullShield,
         float planetRadius = 200f,
         float k = 2.1f,
-        int maxPatch = 12)
+        int maxPatch = 12,
+        CancellationToken ct = default)
     {
         var chosen = new List<SVec3>(chosenGameDirs.Count);
         foreach (var d in chosenGameDirs) chosen.Add(SVec3.Normalize(d));
@@ -246,8 +249,9 @@ public static class ATFieldSim
         // ---- 阶段 A：精确 shader 补洞 ----
         for (int step = 0; step < maxPatch && candBucket != null; step++)
         {
+            ct.ThrowIfCancellationRequested();
             var combined = BuildCombined(chosen);
-            var report = Evaluate(combined, meshGameVerts, planetRadius, effK);
+            var report = Evaluate(combined, meshGameVerts, planetRadius, effK, ct);
             bool reached = fullShield ? (report.FillSum >= report.MaxSum) : (report.DefSum >= report.MaxSum);
             if (reached) break;
 
@@ -318,6 +322,7 @@ public static class ATFieldSim
 
             foreach (var c in sampleCands)
             {
+                ct.ThrowIfCancellationRequested();
                 var cn = SVec3.Normalize(c);
                 trialGens[baseGens.Length] = new SVec3(cn.X * genRadius, cn.Y * genRadius, cn.Z * genRadius);
                 long subSum = 0;
@@ -345,7 +350,7 @@ public static class ATFieldSim
         }
 
         // ---- 阶段 B：精确 shader 剪枝（绝不删除已有盾，只检查新盾）----
-        var baseAfterPatch = Evaluate(BuildCombined(chosen), meshGameVerts, planetRadius, effK);
+        var baseAfterPatch = Evaluate(BuildCombined(chosen), meshGameVerts, planetRadius, effK, ct);
         long targetFillSum = baseAfterPatch.FillSum;
         long targetDefSum = baseAfterPatch.DefSum;
         int prunedCount = 0;
@@ -356,7 +361,8 @@ public static class ATFieldSim
             removedAny = false;
             for (int i = chosen.Count - 1; i >= 0; i--)
             {
-                var testReport = Evaluate(BuildCombined(chosen, i), meshGameVerts, planetRadius, effK);
+                ct.ThrowIfCancellationRequested();
+                var testReport = Evaluate(BuildCombined(chosen, i), meshGameVerts, planetRadius, effK, ct);
                 bool ok = fullShield
                     ? (testReport.FillSum >= targetFillSum && testReport.DefSum >= targetDefSum)
                     : (testReport.DefSum >= targetDefSum);
@@ -369,7 +375,7 @@ public static class ATFieldSim
             }
         }
 
-        var finalReport = Evaluate(BuildCombined(chosen), meshGameVerts, planetRadius, effK);
+        var finalReport = Evaluate(BuildCombined(chosen), meshGameVerts, planetRadius, effK, ct);
         return new RefineResult
         {
             Dirs = chosen,

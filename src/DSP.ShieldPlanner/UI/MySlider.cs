@@ -32,6 +32,15 @@ public class MySlider : MonoBehaviour
         _baseObject = go;
     }
 
+    internal static void DestroyBaseObject()
+    {
+        if (_baseObject != null)
+        {
+            Object.Destroy(_baseObject);
+            _baseObject = null!;
+        }
+    }
+
     public static MySlider CreateSlider(float x, float y, RectTransform parent, float value,
         float minValue, float maxValue, string format = "G", float width = 280f, bool wholeNumbers = false,
         string suffix = "", float valueWidth = 90f, Text? linkedLabel = null)

@@ -110,6 +110,10 @@ public static class UIUtil
         if (!string.IsNullOrEmpty(tipTitle) || !string.IsNullOrEmpty(tipText))
         {
             btn.tips.topLevel = true;
+            btn.tips.corner = 2;
+            btn.tips.width = 280;
+            btn.tips.delay = 0.2f;
+            btn.tips.offset = new Vector2(0f, 10f);
             btn.tips.tipTitle = tipTitle ?? text;
             btn.tips.tipText = tipText ?? "";
             btn.UpdateTip();

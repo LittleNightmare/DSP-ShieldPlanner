@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 using DSP.ShieldPlanner.Solver;
 
@@ -261,6 +262,53 @@ class Program
             Check("已有7盾满盾精修与去冗余",
                 total16 <= 24 && refine.FinalReport.FillRatio >= 0.9999 && newRedundant == 0,
                 $"总盾={total16} 满盾={refine.FinalReport.FillRatio * 100:F4}% 新盾冗余={newRedundant}");
+        }
+
+        // 场景 17：协作式取消支持（预取消 + 10ms 延迟异步取消）
+        {
+            using var preCts = new CancellationTokenSource();
+            preCts.Cancel();
+            bool preBuildCancelled = false, preSolveCancelled = false, preRefineCancelled = false;
+            try
+            {
+                SphereCoverSolver.BuildCandidates(1.0, Array.Empty<SVec3>(), 1.5, Array.Empty<SVec3>(), 1.5, preCts.Token);
+            }
+            catch (OperationCanceledException) { preBuildCancelled = true; }
+            try
+            {
+                var minCand = new[] { SphereMath.LatLon(0, 0) };
+                var minSamples = SphereMath.FibSphere(100);
+                SphereCoverSolver.Solve(minCand, minSamples, 52.0, "7", 8.0, null, preCts.Token);
+            }
+            catch (OperationCanceledException) { preSolveCancelled = true; }
+            try
+            {
+                var minMesh = SphereMath.FibSphere(100);
+                ATFieldSim.RefineAndPrune(new List<SVec3> { SphereMath.LatLon(0, 0) },
+                    Array.Empty<SVec3>(), new[] { SphereMath.LatLon(0, 10) }, minMesh, true, 200f, 2.1f, 4, preCts.Token);
+            }
+            catch (OperationCanceledException) { preRefineCancelled = true; }
+            Check("协作式取消_预取消令牌", preBuildCancelled && preSolveCancelled && preRefineCancelled,
+                $"Build={preBuildCancelled} Solve={preSolveCancelled} Refine={preRefineCancelled}");
+
+            using var delayCts = new CancellationTokenSource(10);
+            var sw17 = System.Diagnostics.Stopwatch.StartNew();
+            bool asyncCancelled = false;
+            try
+            {
+                var rnd17 = new Random(17);
+                var heavy17 = new SVec3[5000];
+                for (int i = 0; i < heavy17.Length; i++)
+                    heavy17[i] = SphereMath.LatLon(rnd17.NextDouble() * 180 - 90, rnd17.NextDouble() * 360);
+                var cands17 = SphereCoverSolver.BuildCandidates(0.5, heavy17, 0.5, Array.Empty<SVec3>(), 0.5, delayCts.Token);
+                var samples17 = SphereMath.FibSphere(20000);
+                SphereCoverSolver.Solve(cands17, samples17, 52.0, "7", 8.0, null, delayCts.Token);
+            }
+            catch (OperationCanceledException) { asyncCancelled = true; }
+            sw17.Stop();
+            Console.WriteLine($"  [场景17] 延迟取消: cancelled={asyncCancelled} 耗时={sw17.ElapsedMilliseconds}ms");
+            Check("协作式取消_异步中断", asyncCancelled && sw17.ElapsedMilliseconds < 1000,
+                $"cancelled={asyncCancelled} 耗时={sw17.ElapsedMilliseconds}ms");
         }
 
         Console.WriteLine(_fail == 0 ? "\n全部通过 ✅" : $"\n{_fail} 个失败 ❌");

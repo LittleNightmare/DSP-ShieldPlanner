@@ -437,3 +437,4 @@ tools/prototype/.venv/
 tools/prototype/__pycache__/
 tools/prototype/*.html
 tools/prototype/bp1_code_raw.txt
+lib/CommonAPI.dll
