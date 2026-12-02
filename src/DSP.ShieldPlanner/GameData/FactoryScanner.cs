@@ -3,12 +3,307 @@ using UnityEngine;
 
 namespace DSP.ShieldPlanner.GameData;
 
+/// <summary>黑雾避让模式（4 档，从松到严）。</summary>
+public enum DarkFogAvoidMode
+{
+    /// <summary>无视黑雾（按纯地形/玩家建筑求解与代拍）。</summary>
+    Ignore = 0,
+    /// <summary>仅避开黑雾基地核心与未填埋基地坑（为地热发电站留位）。</summary>
+    CoreOnly = 1,
+    /// <summary>避开全部黑雾地面建筑与基地核心/坑（默认，防重叠且可贴近外围建盾）。</summary>
+    Buildings = 2,
+    /// <summary>避开基地警戒范围与炮塔射程（再加安全余量，安全不引怪）。</summary>
+    AggroRange = 3,
+}
+
+/// <summary>黑雾扫描结果（用于规划禁点/变半径禁区与日志诊断）。</summary>
+public sealed class DarkFogScanResult
+{
+    public List<Vector3> BuildingDirs = new();
+    public List<(Vector3 Dir, float RadiusM)> Zones = new();
+    public int ActiveBases;
+    public int Craters;
+    public int Buildings;
+    public int AggroZones;
+    public float MaxRadiusM;
+}
+
 /// <summary>
-/// 工厂扫描：读取当前星球建筑/矿脉位置，生成求解器的禁点集合。
-/// 数据源：entityPool（建筑）、veinPool（矿脉）[反编译 0.10.34+ 确认结构]
+/// 工厂扫描：读取当前星球建筑/矿脉/黑雾位置，生成求解器的禁点集合。
+/// 数据源：entityPool（建筑）、veinPool（矿脉）、enemyPool/ruinPool/enemySystem（黑雾）[反编译 0.10.34+ 确认结构]
 /// </summary>
 public static class FactoryScanner
 {
+    /// <summary>基地核心/地热坑避让半径（m）：BASE_RADIUS(11.25) + 3.0f，为地热发电站留出空间。</summary>
+    public const float DarkFogCoreClearanceM = DFGBaseComponent.BASE_RADIUS + 3.0f;
+
+    /// <summary>黑雾普通建筑落地避让最小间距（m）。</summary>
+    public const float DarkFogBuildingClearanceM = 3.5f;
+
+    /// <summary>行星护盾发生器物理占地半半径（m，保证在建筑避让缓冲调至最小时仍能避开导轨与黑雾建筑本体）。</summary>
+    public const float ShieldHalfRadiusM = 2.8f;
+
+    /// <summary>将星球表面 3D 弦距（m）换算为球面角半径（度），与游戏 sqrMagnitude 距离口径一致。</summary>
+    public static double MetersToAngleDeg(double meters, double planetRadius)
+    {
+        if (meters <= 0.0 || planetRadius <= 0.1) return 0.0;
+        double sinHalf = System.Math.Min(1.0, meters / (2.0 * planetRadius));
+        return 2.0 * System.Math.Asin(sinHalf) * 180.0 / System.Math.PI;
+    }
+
+    /// <summary>判断是否为地面黑雾建筑（排除移动单位与轨道中继站）。</summary>
+    internal static bool IsGroundDarkFogBuilding(in EnemyData e)
+    {
+        if (e.isSpace || e.dynamic || e.unitId > 0 || e.dfRelayId > 0) return false;
+        return e.dfGBaseId > 0
+            || e.dfGConnectorId > 0
+            || e.dfGReplicatorId > 0
+            || e.dfGTurretId > 0
+            || e.dfGShieldId > 0
+            || e.builderId > 0;
+    }
+
+    /// <summary>判断地面格点与游戏 ColliderData 是否重叠（含安全余量）。</summary>
+    public static bool OverlapsCollider(in ColliderData cd, Vector3 point, float clearanceM)
+    {
+        switch (cd.shape)
+        {
+            case EColliderShape.Sphere:
+            {
+                float r = cd.radius + clearanceM;
+                return (point - cd.pos).sqrMagnitude < r * r;
+            }
+            case EColliderShape.Capsule:
+            {
+                Vector3 a = cd.pos - cd.ext;
+                Vector3 b = cd.pos + cd.ext;
+                Vector3 ab = b - a;
+                float abSq = ab.sqrMagnitude;
+                float t = abSq > 1e-6f ? Mathf.Clamp01(Vector3.Dot(point - a, ab) / abSq) : 0f;
+                Vector3 closest = a + ab * t;
+                float r = cd.radius + clearanceM;
+                return (point - closest).sqrMagnitude < r * r;
+            }
+            case EColliderShape.Box:
+            {
+                Vector3 local = Quaternion.Inverse(cd.q) * (point - cd.pos);
+                Vector3 clamped = new(
+                    Mathf.Clamp(local.x, -cd.ext.x, cd.ext.x),
+                    Mathf.Clamp(local.y, -cd.ext.y, cd.ext.y),
+                    Mathf.Clamp(local.z, -cd.ext.z, cd.ext.z));
+                return (local - clamped).sqrMagnitude < clearanceM * clearanceM;
+            }
+            default:
+                return (point - cd.pos).sqrMagnitude < clearanceM * clearanceM;
+        }
+    }
+
+    /// <summary>遍历敌方建筑的建造碰撞体链表，检测与地面格点是否发生物理重叠。</summary>
+    public static bool OverlapsEnemyBuildColliders(PlanetPhysics? physics, int colliderId,
+        Vector3 point, float clearanceM, out bool checkedAny)
+    {
+        checkedAny = false;
+        if (physics == null || colliderId <= 0) return false;
+
+        int colId = colliderId;
+        int guard = 0;
+        while (colId > 0 && guard++ < 32)
+        {
+            ColliderData cd = physics.GetColliderData(colId);
+            colId = cd.link;
+            if (cd.idType == 0 || !cd.isForBuild) continue;
+            checkedAny = true;
+            if (OverlapsCollider(in cd, point, clearanceM)) return true;
+        }
+        return false;
+    }
+
+    private static void AddZoneClamped(DarkFogScanResult res, Vector3 dir, float radiusM, bool isAggro)
+    {
+        if (dir.sqrMagnitude <= 0.01f) return;
+        res.Zones.Add((dir.normalized, radiusM));
+        if (isAggro) res.AggroZones++;
+        if (radiusM > res.MaxRadiusM) res.MaxRadiusM = radiusM;
+    }
+
+    /// <summary>把黑雾建筑的真实物理碰撞体采样为精确禁区（覆盖长导轨、建造节点与大型建筑轮廓）。</summary>
+    private static void AddColliderZones(PlanetPhysics physics, int colliderId, float clearanceM, DarkFogScanResult res)
+    {
+        int colId = colliderId;
+        int guard = 0;
+        while (colId > 0 && guard++ < 32)
+        {
+            ColliderData cd = physics.GetColliderData(colId);
+            colId = cd.link;
+            if (cd.idType == 0 || !cd.isForBuild || cd.pos.sqrMagnitude <= 0.01f) continue;
+
+            switch (cd.shape)
+            {
+                case EColliderShape.Sphere:
+                    AddZoneClamped(res, cd.pos, cd.radius + clearanceM, isAggro: false);
+                    break;
+                case EColliderShape.Capsule:
+                {
+                    float halfLen = cd.ext.magnitude;
+                    if (halfLen <= 2.5f)
+                    {
+                        AddZoneClamped(res, cd.pos, halfLen + cd.radius + clearanceM, isAggro: false);
+                    }
+                    else
+                    {
+                        int steps = Mathf.Max(2, Mathf.CeilToInt(2f * halfLen / 2.5f));
+                        Vector3 a = cd.pos - cd.ext;
+                        Vector3 b = cd.pos + cd.ext;
+                        float r = cd.radius + clearanceM;
+                        for (int s = 0; s <= steps; s++)
+                            AddZoneClamped(res, Vector3.Lerp(a, b, (float)s / steps), r, isAggro: false);
+                    }
+                    break;
+                }
+                case EColliderShape.Box:
+                {
+                    float ax = Mathf.Abs(cd.ext.x);
+                    float ay = Mathf.Abs(cd.ext.y);
+                    float az = Mathf.Abs(cd.ext.z);
+                    float longExt;
+                    Vector3 axis;
+                    float otherA, otherB;
+                    if (ax >= ay && ax >= az)
+                    {
+                        longExt = ax;
+                        axis = Vector3.right;
+                        otherA = ay;
+                        otherB = az;
+                    }
+                    else if (ay >= ax && ay >= az)
+                    {
+                        longExt = ay;
+                        axis = Vector3.up;
+                        otherA = ax;
+                        otherB = az;
+                    }
+                    else
+                    {
+                        longExt = az;
+                        axis = Vector3.forward;
+                        otherA = ax;
+                        otherB = ay;
+                    }
+
+                    if (longExt <= 3.0f)
+                    {
+                        float r = Mathf.Sqrt(ax * ax + az * az) + clearanceM;
+                        AddZoneClamped(res, cd.pos, r, isAggro: false);
+                    }
+                    else
+                    {
+                        float crossR = Mathf.Max(otherA, otherB) + clearanceM;
+                        int steps = Mathf.Max(2, Mathf.CeilToInt(2f * longExt / 2.5f));
+                        for (int s = 0; s <= steps; s++)
+                        {
+                            float t = -longExt + (2f * longExt) * s / steps;
+                            Vector3 p = cd.pos + cd.q * (axis * t);
+                            AddZoneClamped(res, p, crossR, isAggro: false);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>按指定避让模式扫描当前星球的黑雾基地、地热坑、地面建筑与警戒/炮塔射程。</summary>
+    public static DarkFogScanResult ScanDarkFog(PlanetFactory factory, DarkFogAvoidMode mode, float aggroMarginM = 8f)
+    {
+        var res = new DarkFogScanResult();
+        if (mode == DarkFogAvoidMode.Ignore) return res;
+
+        float margin = Mathf.Clamp(aggroMarginM, 0f, 40f);
+        var epool = factory.enemyPool;
+
+        // 1. 活跃黑雾基地（核心避让 + 可选警戒圈）
+        var bases = factory.enemySystem?.bases;
+        if (bases != null && epool != null)
+        {
+            for (int i = 1; i < bases.cursor; i++)
+            {
+                var b = bases.buffer[i];
+                if (b == null || b.id != i) continue;
+                if (b.enemyId <= 0 || b.enemyId >= factory.enemyCursor) continue;
+                ref var e = ref epool[b.enemyId];
+                if (e.id != b.enemyId) continue;
+                Vector3 pos = new((float)e.pos.x, (float)e.pos.y, (float)e.pos.z);
+                if (pos.sqrMagnitude <= 0.01f) continue;
+
+                Vector3 dir = pos.normalized;
+                res.ActiveBases++;
+                AddZoneClamped(res, dir, DarkFogCoreClearanceM, isAggro: false);
+                if (mode == DarkFogAvoidMode.AggroRange)
+                {
+                    float sensorR = b.currentSensorRange > 0.1f ? b.currentSensorRange : 60f;
+                    AddZoneClamped(res, dir, sensorR + margin, isAggro: true);
+                }
+            }
+        }
+
+        // 2. 未填埋黑雾基地坑（kBaseRuinModelIndex=406，保留地热发电站建造位）
+        var rpool = factory.ruinPool;
+        if (rpool != null)
+        {
+            for (int i = 1; i < factory.ruinCursor; i++)
+            {
+                ref var r = ref rpool[i];
+                if (r.id != i || r.modelIndex != DFGBaseComponent.kBaseRuinModelIndex) continue;
+                if (r.pos.sqrMagnitude <= 0.01f) continue;
+
+                res.Craters++;
+                AddZoneClamped(res, r.pos.normalized, DarkFogCoreClearanceM, isAggro: false);
+            }
+        }
+
+        // 3. 黑雾地面建筑（建筑/引怪模式：点纳入 BlockInflateDeg 膨胀 + 游戏碰撞体采样保底物理轮廓）
+        if ((mode == DarkFogAvoidMode.Buildings || mode == DarkFogAvoidMode.AggroRange) && epool != null)
+        {
+            var physics = factory.planet?.physics;
+            for (int i = 1; i < factory.enemyCursor; i++)
+            {
+                ref var e = ref epool[i];
+                if (e.id != i || !IsGroundDarkFogBuilding(in e)) continue;
+                Vector3 pos = new((float)e.pos.x, (float)e.pos.y, (float)e.pos.z);
+                if (pos.sqrMagnitude <= 0.01f) continue;
+
+                res.BuildingDirs.Add(pos.normalized);
+                res.Buildings++;
+                if (physics != null && e.colliderId > 0)
+                    AddColliderZones(physics, e.colliderId, ShieldHalfRadiusM, res);
+            }
+        }
+
+        // 4. 黑雾炮塔警戒与攻击射程（仅引怪模式）
+        var turrets = factory.enemySystem?.turrets;
+        if (mode == DarkFogAvoidMode.AggroRange && turrets != null)
+        {
+            for (int i = 1; i < turrets.cursor; i++)
+            {
+                ref var t = ref turrets.buffer[i];
+                if (t.id != i) continue;
+                Vector3 pos = t.muzzleWPos;
+                if (epool != null && t.enemyId > 0 && t.enemyId < factory.enemyCursor)
+                {
+                    ref var e = ref epool[t.enemyId];
+                    if (e.id == t.enemyId)
+                        pos = new Vector3((float)e.pos.x, (float)e.pos.y, (float)e.pos.z);
+                }
+                if (pos.sqrMagnitude <= 0.01f) continue;
+
+                float tr = Mathf.Max(t.sensorRange, t.realAttactRange);
+                if (tr > 0.1f)
+                    AddZoneClamped(res, pos.normalized, tr + margin, isAggro: true);
+            }
+        }
+
+        return res;
+    }
     /// <summary>
     /// 扫描全部建筑 → 禁点（单位向量）。
     /// 遍历边界与有效性判断参考 CopyPlanetFactory（entityCursor + protoId &gt; 0）。

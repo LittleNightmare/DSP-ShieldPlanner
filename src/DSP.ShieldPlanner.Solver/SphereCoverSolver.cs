@@ -5,6 +5,19 @@ using System.Threading;
 
 namespace DSP.ShieldPlanner.Solver;
 
+/// <summary>独立禁区（单位向量中心 + 各自膨胀角半径，用于黑雾核心/引怪圈等变半径禁区）。</summary>
+public readonly struct BlockedZone
+{
+    public readonly SVec3 Dir;
+    public readonly double RadiusDeg;
+
+    public BlockedZone(SVec3 dir, double radiusDeg)
+    {
+        Dir = dir;
+        RadiusDeg = radiusDeg;
+    }
+}
+
 /// <summary>求解结果。</summary>
 public sealed class CoverResult
 {
@@ -393,12 +406,27 @@ public static class SphereCoverSolver
     /// 建筑等禁点按 inflateDeg 剔除；矿脉按 veinInflateDeg 独立剔除（两套膨胀互不影响）。</summary>
     public static SVec3[] BuildCandidates(double gridDeg, SVec3[] blocked, double inflateDeg,
         SVec3[] veinBlocked, double veinInflateDeg, CancellationToken ct = default)
+        => BuildCandidates(gridDeg, blocked, inflateDeg, veinBlocked, veinInflateDeg, null, ct);
+
+    /// <summary>构建经纬网格候选点，剔除禁点膨胀区及额外变半径禁区（如黑雾核心/引怪圈）。</summary>
+    public static SVec3[] BuildCandidates(double gridDeg, SVec3[] blocked, double inflateDeg,
+        SVec3[] veinBlocked, double veinInflateDeg, BlockedZone[]? extraZones, CancellationToken ct = default)
     {
         var list = new List<SVec3>();
         // 禁点分桶：O(候选×禁点) → O(候选)，传送带密集星球（几十万禁点）不卡。
         // 命中判定走 QueryInto + 复用 scratch（每候选两次桶查询，零分配——与 Solve 掩码构建同口径）
         SphereBucketIndex? bIdx = blocked.Length > 0 ? new SphereBucketIndex(blocked, 16) : null;
         SphereBucketIndex? vIdx = veinBlocked.Length > 0 ? new SphereBucketIndex(veinBlocked, 16) : null;
+        double[]? extraCos = null;
+        if (extraZones != null && extraZones.Length > 0)
+        {
+            extraCos = new double[extraZones.Length];
+            for (int k = 0; k < extraZones.Length; k++)
+            {
+                double r = Math.Min(180.0, Math.Max(0.0, extraZones[k].RadiusDeg));
+                extraCos[k] = Math.Cos(r * Math.PI / 180.0);
+            }
+        }
         var scratch = new List<int>();
         for (double lat = -90; lat <= 90 + 1e-9; lat += gridDeg)
         {
@@ -417,6 +445,19 @@ public static class SphereCoverSolver
                     scratch.Clear();
                     vIdx.QueryInto(v, veinInflateDeg, scratch);
                     if (scratch.Count > 0) continue;
+                }
+                if (extraZones != null && extraCos != null)
+                {
+                    bool hit = false;
+                    for (int k = 0; k < extraZones.Length; k++)
+                    {
+                        if (extraZones[k].RadiusDeg > 0 && SVec3.Dot(v, extraZones[k].Dir) >= extraCos[k])
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (hit) continue;
                 }
                 list.Add(v);
             }

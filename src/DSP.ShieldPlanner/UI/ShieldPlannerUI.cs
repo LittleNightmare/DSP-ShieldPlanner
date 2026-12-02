@@ -1,4 +1,5 @@
 using DSP.ShieldPlanner.Diagnostics;
+using DSP.ShieldPlanner.GameData;
 using DSP.ShieldPlanner.Placement;
 using UnityEngine;
 using UnityEngine.UI;
@@ -162,7 +163,7 @@ public static class ShieldPlannerUI
 public class ShieldPlannerWindow : ManualBehaviour
 {
     private const float WinWidth = 620f;
-    private const float WinHeight = 556f;
+    private const float WinHeight = 662f;
     private const float PadX = 28f;
     private const float ContentWidth = WinWidth - PadX * 2f;   // 564f
     private const float LabelWidth = 176f;
@@ -171,10 +172,12 @@ public class ShieldPlannerWindow : ManualBehaviour
 
     private Text _statusText = null!;
     private Text _modeHint = null!;
+    private Text _darkFogHint = null!;
     private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
     private UIButton _diagBtn = null!, _copySummaryBtn = null!, _exportBundleBtn = null!;
+    private UIButton[] _dfModeBtns = null!;
     private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _debugCb = null!;
-    private MySlider _alphaSlider = null!, _blockInflateSlider = null!, _veinInflateSlider = null!;
+    private MySlider _alphaSlider = null!, _blockInflateSlider = null!, _veinInflateSlider = null!, _dfMarginSlider = null!;
     private int _lastEstKB = -2;
 
     private static GameObject _baseObject = null!;
@@ -287,6 +290,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         ApplyWindowRect();
         UpdateModeHint();
         UpdateAlphaDisplay();
+        UpdateDarkFogUI();
         RefreshState();
     }
 
@@ -328,27 +332,60 @@ public class ShieldPlannerWindow : ManualBehaviour
         var veinLbl = UIUtil.AddText(PadX, 370f, root, "矿脉避让缓冲", 15, LabelWidth, 28f);
         _veinInflateSlider = MySlider.CreateSlider(SliderX, 374f, root, 1.5f, 0.5f, 5f, "F1", SliderWidth, false, "°", 90f, veinLbl);
 
+        UIUtil.AddText(PadX, 406f, root, "黑雾避让", 15, LabelWidth, 26f);
+        var dfLabels = new[] { "无视", "仅地热坑", "黑雾建筑", "引怪范围" };
+        var dfModes = new[]
+        {
+            DarkFogAvoidMode.Ignore,
+            DarkFogAvoidMode.CoreOnly,
+            DarkFogAvoidMode.Buildings,
+            DarkFogAvoidMode.AggroRange,
+        };
+        var dfTips = new[]
+        {
+            ("无视黑雾", "求解与代拍均不避开黑雾建筑或地热坑，适合先拆光再铺或纯理论规划。"),
+            ("仅避核心/地热坑", "只避开黑雾基地核心与未填埋基地坑（为地热发电站留位），外围建筑不挡路。"),
+            ("避开黑雾建筑（默认）", "避开全部黑雾地面建筑与基地坑，求解与代拍均不重叠，允许贴近外围建盾。"),
+            ("避开引怪/射程范围", "避开基地实时警戒圈与炮塔射程并叠加安全余量，安全不引怪。"),
+        };
+        _dfModeBtns = new UIButton[4];
+        for (int i = 0; i < 4; i++)
+        {
+            var mode = dfModes[i];
+            float bx = SliderX + i * 92f;   // 4 × 86 + 3 × 6 = 362（212..574）
+            _dfModeBtns[i] = UIUtil.AddButton(bx, 406f, 86f, root, dfLabels[i], 13, () =>
+            {
+                PluginConfig.DarkFogMode.Value = mode;
+                UpdateDarkFogUI();
+            }, 26f, dfTips[i].Item1, dfTips[i].Item2);
+        }
+        _darkFogHint = UIUtil.AddText(PadX, 436f, root, "", 13, ContentWidth, 22f, TextAnchor.UpperLeft);
+        _darkFogHint.color = new Color(0.75f, 0.78f, 0.82f, 0.85f);
+
+        var dfMarginLbl = UIUtil.AddText(PadX, 462f, root, "引怪安全余量", 15, LabelWidth, 28f);
+        _dfMarginSlider = MySlider.CreateSlider(SliderX, 466f, root, 8f, 0f, 40f, "F0", SliderWidth, false, "m", 90f, dfMarginLbl);
+
         // —— 主动作按钮（3 × 180 + 2 × 12 = 564，右端精确落 592）——
-        _planBtn = UIUtil.AddButton(PadX, 414f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
+        _planBtn = UIUtil.AddButton(PadX, 520f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
-        _placeBtn = UIUtil.AddButton(220f, 414f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
+        _placeBtn = UIUtil.AddButton(220f, 520f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
             "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。");
-        _blueprintBtn = UIUtil.AddButton(412f, 414f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
+        _blueprintBtn = UIUtil.AddButton(412f, 520f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
 
         // —— 辅助诊断与排障导出（独立降权行）——
-        _diagBtn = UIUtil.AddButton(PadX, 458f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
+        _diagBtn = UIUtil.AddButton(PadX, 564f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
             "轻量实测诊断", "仅读取当前星球官方覆盖率、充能阶段与塔数摘要并显示在状态栏/日志；不修改剪贴板，不写入文件。");
-        _debugCb = MyCheckBox.CreateCheckBox(120f, 459f, root, "调试记录", 14);
-        _copySummaryBtn = UIUtil.AddButton(224f, 458f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
+        _debugCb = MyCheckBox.CreateCheckBox(120f, 565f, root, "调试记录", 14);
+        _copySummaryBtn = UIUtil.AddButton(224f, 564f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
             "复制紧凑排障摘要（会覆盖剪贴板）",
             "注意：点击后会直接覆盖系统剪贴板！生成约 1.5~3 KB 的紧凑 Markdown 报告，可直接 Ctrl+V 贴入 GitHub Issue；不写入磁盘文件。需先勾选「调试记录」。");
-        _exportBundleBtn = UIUtil.AddButton(412f, 458f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
+        _exportBundleBtn = UIUtil.AddButton(412f, 564f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
             "导出完整复现包 (.zip，不改剪贴板)",
             "仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。");
 
         // —— 底部说明（限定在 ContentWidth 内自动换行）——
-        var footer = UIUtil.AddText(PadX, 496f, root,
+        var footer = UIUtil.AddText(PadX, 602f, root,
             "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。",
             13, ContentWidth, 44f, TextAnchor.UpperLeft);
         footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
@@ -366,6 +403,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _blockInflateSlider.Value = PluginConfig.BlockInflateDeg.Value;
         _veinsCb.Checked = PluginConfig.BlockVeins.Value;
         _veinInflateSlider.Value = PluginConfig.VeinInflateDeg.Value;
+        _dfMarginSlider.Value = PluginConfig.DarkFogAggroMarginM.Value;
         _debugCb.Checked = PluginConfig.DebugRecord.Value;
 
         _fullCb.OnClicked += () =>
@@ -397,6 +435,11 @@ public class ShieldPlannerWindow : ManualBehaviour
         {
             PluginConfig.VeinInflateDeg.Value = _veinInflateSlider.Value;
         });
+        _dfMarginSlider.slider.onValueChanged.AddListener(_ =>
+        {
+            PluginConfig.DarkFogAggroMarginM.Value = _dfMarginSlider.Value;
+            UpdateDarkFogUI();
+        });
         _debugCb.OnClicked += () =>
         {
             PluginConfig.DebugRecord.Value = _debugCb.Checked;
@@ -406,6 +449,38 @@ public class ShieldPlannerWindow : ManualBehaviour
         _veinInflateSlider.SetEnable(_veinsCb.Checked);
         UpdateModeHint();
         UpdateAlphaDisplay();
+        UpdateDarkFogUI();
+    }
+
+    private void UpdateDarkFogUI()
+    {
+        if (_dfModeBtns == null || _darkFogHint == null || _dfMarginSlider == null) return;
+        var mode = PluginConfig.DarkFogMode.Value;
+        int activeIdx = (int)mode;
+        for (int i = 0; i < _dfModeBtns.Length; i++)
+        {
+            var btn = _dfModeBtns[i];
+            if (btn == null) continue;
+            bool selected = i == activeIdx;
+            btn.highlighted = selected;
+            btn.RefreshTransitionsImmediately();
+            var t = btn.transform.Find("button-text")?.GetComponent<Text>();
+            if (t != null)
+                t.color = selected ? new Color(1f, 0.88f, 0.45f, 1f) : new Color(0.72f, 0.76f, 0.82f, 0.78f);
+        }
+
+        bool isAggro = mode == DarkFogAvoidMode.AggroRange;
+        _dfMarginSlider.SetEnable(isAggro);
+        _dfMarginSlider.SetOverrideText(isAggro ? null : "仅引怪模式");
+
+        _darkFogHint.text = mode switch
+        {
+            DarkFogAvoidMode.Ignore => "当前状态：无视黑雾（允许叠放，适合先清理黑雾后再建造）",
+            DarkFogAvoidMode.CoreOnly => "当前状态：仅避基地核心与地热坑（保留地热发电站位置，外围不挡路）",
+            DarkFogAvoidMode.Buildings => "当前状态：避开全部黑雾建筑与地热坑（防重叠，允许贴外围建盾）",
+            DarkFogAvoidMode.AggroRange => $"当前状态：避开基地警戒与炮塔射程 + {PluginConfig.DarkFogAggroMarginM.Value:F0}m 安全余量",
+            _ => "",
+        };
     }
 
     private void UpdateAlphaDisplay()

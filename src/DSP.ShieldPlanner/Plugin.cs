@@ -496,6 +496,8 @@ public class Plugin : BaseUnityPlugin
             VeinInflateDeg = PluginConfig.VeinInflateDeg.Value,
             GridDeg = PluginConfig.GridDeg.Value,
             BlockInflateDeg = PluginConfig.BlockInflateDeg.Value,
+            DarkFogMode = PluginConfig.DarkFogMode.Value,
+            DarkFogAggroMarginM = PluginConfig.DarkFogAggroMarginM.Value,
         };
         var snap = ShieldPlannerRunner.Snapshot(opt);
         if (snap == null) return;
@@ -603,7 +605,9 @@ public class Plugin : BaseUnityPlugin
             }
             else
             {
-                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail, out int waterCount);
+                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail, out int waterCount,
+                    snap?.DarkFogMode ?? PluginConfig.DarkFogMode.Value,
+                    snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value);
                 RecordLastSolve(planet, place ? "代拍" : "计划", snap, outcome, place, ok, fail, waterCount);
                 string shaderTag = outcome.FullShield
                     ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"

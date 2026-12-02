@@ -1,4 +1,5 @@
 using BepInEx.Configuration;
+using DSP.ShieldPlanner.GameData;
 using UnityEngine;
 
 namespace DSP.ShieldPlanner;
@@ -26,6 +27,10 @@ public static class PluginConfig
     public static ConfigEntry<float> BlockInflateDeg = null!;
     /// <summary>候选网格间隔（度，仅高级 cfg 调整，不在面板暴露）。</summary>
     public static ConfigEntry<float> GridDeg = null!;
+    /// <summary>黑雾避让模式。</summary>
+    public static ConfigEntry<DarkFogAvoidMode> DarkFogMode = null!;
+    /// <summary>引怪模式额外安全余量（米）。</summary>
+    public static ConfigEntry<float> DarkFogAggroMarginM = null!;
 
     // —— 快捷键（面板开关已由 CommonAPI 接入游戏「设置 → 按键」；F9/F10/F11/F12 默认不绑定，按需在 cfg [Hotkeys] 里绑定）——
     /// <summary>只计算计划（默认不绑定）。</summary>
@@ -51,6 +56,10 @@ public static class PluginConfig
         VeinInflateDeg = config.Bind("Block", "VeinInflateDeg", 1.5f, "矿脉禁点膨胀（度，有效范围 0.5°~5.0°）；矿簇由密集节点组成，膨胀圈互相叠成区域，1.5° 与建筑一致即可");
         BlockInflateDeg = config.Bind("Block", "BlockInflateDeg", 1.5f, "禁点膨胀（度，有效范围 0.5°~4.0°）");
         GridDeg = config.Bind("Block", "GridDeg", 1.0f, "候选网格间隔（度，仅高级 cfg 调整，建议保持 1.0°）");
+        DarkFogMode = config.Bind("Block", "DarkFogMode", DarkFogAvoidMode.Buildings,
+            "黑雾避让模式：Ignore=无视，CoreOnly=仅避核心/地热坑，Buildings=避开黑雾建筑（默认），AggroRange=避开引怪/射程范围");
+        DarkFogAggroMarginM = config.Bind("Block", "DarkFogAggroMarginM", 8.0f,
+            "引怪模式额外安全余量（米，有效范围 0~40m，仅 AggroRange 模式生效）");
 
         HotkeyPlan = config.Bind("Hotkeys", "Plan",
             KeyboardShortcut.Empty,
