@@ -1,8 +1,18 @@
+using DSP.ShieldPlanner.Diagnostics;
 using DSP.ShieldPlanner.Placement;
 using UnityEngine;
 using UnityEngine.UI;
 
 namespace DSP.ShieldPlanner.UI;
+
+/// <summary>横幅提示分类（用于按场景精准清理，避免误清其它提示）。</summary>
+public enum BannerTag
+{
+    General,
+    Solving,
+    PendingBlueprint,
+    BlueprintPaste,
+}
 
 /// <summary>
 /// 游戏内设置面板（Ctrl+Shift+F8 开关）+ 求解状态显示 + 屏幕横幅提示。
@@ -10,11 +20,13 @@ namespace DSP.ShieldPlanner.UI;
 /// </summary>
 public static class ShieldPlannerUI
 {
+    private const string DefaultStatusText = "状态：空闲（点击下方按钮开始规划或诊断）";
+
     private static ShieldPlannerWindow? _win;
     private static Banner? _banner;
     private static bool _busy;
     private static float _busyStart;
-    private static string _statusText = "状态：空闲（点击下方按钮开始规划或诊断）";
+    private static string _statusText = DefaultStatusText;
 
     public static bool IsOpen => _win != null && _win.active;
 
@@ -29,7 +41,7 @@ public static class ShieldPlannerUI
     /// <summary>Ctrl+Shift+F8：开关面板（首次打开时懒创建，须在游戏场景内）。</summary>
     public static void Toggle()
     {
-        if (!CanInit)
+        if (!Plugin.IsInPlayableGame() || !CanInit)
         {
             Plugin.Log.LogWarning("[ShieldPlanner] 游戏 UI 未就绪（面板需在游戏场景内打开）");
             return;
@@ -42,6 +54,13 @@ public static class ShieldPlannerUI
         }
         if (IsOpen) _win.Close();
         else _win.Open();
+    }
+
+    /// <summary>若设置面板正打开，关闭之。</summary>
+    public static void Close()
+    {
+        if (_win != null && _win.active)
+            _win.Close();
     }
 
     /// <summary>每帧驱动窗口更新（确保 Esc 关闭、计时、尺寸锁死生效）。</summary>
@@ -67,19 +86,61 @@ public static class ShieldPlannerUI
         _win?.RefreshState();
     }
 
-    /// <summary>屏幕顶部横幅提示（求解中/粘贴姿态/结果摘要）。</summary>
-    public static void ShowBanner(string text, float seconds = 8f)
+    /// <summary>重置面板状态摘要为默认空闲文案。</summary>
+    public static void ResetStatus()
     {
-        if (!CanInit) return;
+        _statusText = DefaultStatusText;
+        _win?.RefreshState();
+    }
+
+    /// <summary>屏幕顶部横幅提示（求解中/粘贴姿态/结果摘要）。</summary>
+    public static void ShowBanner(string text, float seconds = 8f, BannerTag tag = BannerTag.General)
+    {
+        if (!Plugin.IsInPlayableGame() || !CanInit) return;
         if (_banner == null)
         {
             _banner = Banner.Create();
             if (_banner == null) return;
         }
-        _banner.Show(text, seconds);
+        _banner.Show(text, seconds, tag);
     }
 
-    /// <summary>mod 卸载：销毁窗口与横幅，防残留 NRE。</summary>
+    /// <summary>立即隐藏顶部横幅。</summary>
+    public static void HideBanner()
+    {
+        _banner?.Hide();
+    }
+
+    /// <summary>仅当当前横幅匹配指定分类时隐藏（如退出粘贴模式时清粘贴引导）。</summary>
+    public static void HideBannerIf(BannerTag tag)
+    {
+        if (_banner != null && _banner.IsShowingTag(tag))
+            _banner.Hide();
+    }
+
+    /// <summary>切换或到达星球时刷新面板自动 α 与状态提示。</summary>
+    public static void OnPlanetChanged()
+    {
+        _win?.OnPlanetChanged();
+    }
+
+    /// <summary>游戏 UIRoot 销毁时清空引用，防止残留悬空引用。</summary>
+    public static void OnUIRootDestroy()
+    {
+        _win = null;
+        _banner = null;
+    }
+
+    /// <summary>游戏对局结束/切换存档/新开局时的统一 UI 清理。</summary>
+    public static void ResetSessionUI()
+    {
+        Close();
+        HideBanner();
+        ResetStatus();
+        SetBusy(false);
+    }
+
+    /// <summary>mod 卸载：销毁窗口、横幅与克隆模板，防残留 NRE。</summary>
     public static void OnModDestroy()
     {
         if (_win != null)
@@ -92,6 +153,8 @@ public static class ShieldPlannerUI
             Object.Destroy(_banner.gameObject);
             _banner = null;
         }
+        ShieldPlannerWindow.DestroyBaseObject();
+        MySlider.DestroyBaseObject();
     }
 }
 
@@ -99,7 +162,7 @@ public static class ShieldPlannerUI
 public class ShieldPlannerWindow : ManualBehaviour
 {
     private const float WinWidth = 620f;
-    private const float WinHeight = 516f;
+    private const float WinHeight = 556f;
     private const float PadX = 28f;
     private const float ContentWidth = WinWidth - PadX * 2f;   // 564f
     private const float LabelWidth = 176f;
@@ -108,9 +171,11 @@ public class ShieldPlannerWindow : ManualBehaviour
 
     private Text _statusText = null!;
     private Text _modeHint = null!;
-    private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!, _diagBtn = null!;
-    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!;
+    private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
+    private UIButton _diagBtn = null!, _copySummaryBtn = null!, _exportBundleBtn = null!;
+    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _debugCb = null!;
     private MySlider _alphaSlider = null!, _blockInflateSlider = null!, _veinInflateSlider = null!;
+    private int _lastEstKB = -2;
 
     private static GameObject _baseObject = null!;
 
@@ -263,20 +328,29 @@ public class ShieldPlannerWindow : ManualBehaviour
         var veinLbl = UIUtil.AddText(PadX, 370f, root, "矿脉避让缓冲", 15, LabelWidth, 28f);
         _veinInflateSlider = MySlider.CreateSlider(SliderX, 374f, root, 1.5f, 0.5f, 5f, "F1", SliderWidth, false, "°", 90f, veinLbl);
 
-        // —— 动作按钮（4 × 132 + 3 × 12 = 564，右端精确落 592）——
-        _planBtn = UIUtil.AddButton(PadX, 414f, 132f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
+        // —— 主动作按钮（3 × 180 + 2 × 12 = 564，右端精确落 592）——
+        _planBtn = UIUtil.AddButton(PadX, 414f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
-        _placeBtn = UIUtil.AddButton(172f, 414f, 132f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
+        _placeBtn = UIUtil.AddButton(220f, 414f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
             "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。");
-        _blueprintBtn = UIUtil.AddButton(316f, 414f, 132f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
+        _blueprintBtn = UIUtil.AddButton(412f, 414f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
-        _diagBtn = UIUtil.AddButton(460f, 414f, 132f, root, "诊断", 17, () => Plugin.RunDiagnostic(), 34f,
-            "实测覆盖诊断", "读取当前星球真实防御覆盖度、充能阶段，并在日志输出逐塔冗余分析。");
+
+        // —— 辅助诊断与排障导出（独立降权行）——
+        _diagBtn = UIUtil.AddButton(PadX, 458f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
+            "轻量实测诊断", "仅读取当前星球官方覆盖率、充能阶段与塔数摘要并显示在状态栏/日志；不修改剪贴板，不写入文件。");
+        _debugCb = MyCheckBox.CreateCheckBox(120f, 459f, root, "调试记录", 14);
+        _copySummaryBtn = UIUtil.AddButton(224f, 458f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
+            "复制紧凑排障摘要（会覆盖剪贴板）",
+            "注意：点击后会直接覆盖系统剪贴板！生成约 1.5~3 KB 的紧凑 Markdown 报告，可直接 Ctrl+V 贴入 GitHub Issue；不写入磁盘文件。需先勾选「调试记录」。");
+        _exportBundleBtn = UIUtil.AddButton(412f, 458f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
+            "导出完整复现包 (.zip，不改剪贴板)",
+            "仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。");
 
         // —— 底部说明（限定在 ContentWidth 内自动换行）——
-        var footer = UIUtil.AddText(PadX, 458f, root,
-            "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转铺设）。Ctrl+Shift+F8 开关面板，求解中按钮禁用。",
-            13, ContentWidth, 38f, TextAnchor.UpperLeft);
+        var footer = UIUtil.AddText(PadX, 496f, root,
+            "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。",
+            13, ContentWidth, 44f, TextAnchor.UpperLeft);
         footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
 
         LoadFromConfig();
@@ -292,6 +366,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _blockInflateSlider.Value = PluginConfig.BlockInflateDeg.Value;
         _veinsCb.Checked = PluginConfig.BlockVeins.Value;
         _veinInflateSlider.Value = PluginConfig.VeinInflateDeg.Value;
+        _debugCb.Checked = PluginConfig.DebugRecord.Value;
 
         _fullCb.OnClicked += () =>
         {
@@ -322,6 +397,11 @@ public class ShieldPlannerWindow : ManualBehaviour
         {
             PluginConfig.VeinInflateDeg.Value = _veinInflateSlider.Value;
         });
+        _debugCb.OnClicked += () =>
+        {
+            PluginConfig.DebugRecord.Value = _debugCb.Checked;
+            RefreshState();
+        };
 
         _veinInflateSlider.SetEnable(_veinsCb.Checked);
         UpdateModeHint();
@@ -358,10 +438,32 @@ public class ShieldPlannerWindow : ManualBehaviour
             _modeHint.text = "防降落模式：7 盾为数学下限，已有盾靠近两极/赤道圈才能省盾，否则按需补洞。";
     }
 
+    /// <summary>销毁窗口克隆模板（mod 卸载时调用）。</summary>
+    internal static void DestroyBaseObject()
+    {
+        if (_baseObject != null)
+        {
+            Destroy(_baseObject);
+            _baseObject = null!;
+        }
+    }
+
+    /// <summary>星球切换后刷新面板自动 α 显示与状态。</summary>
+    public void OnPlanetChanged()
+    {
+        UpdateAlphaDisplay();
+        RefreshState();
+    }
+
     /// <summary>每帧（窗口打开时）：尺寸锁死 + Esc 关闭 + 状态行/按钮同步。</summary>
     protected override void _OnUpdate()
     {
         base._OnUpdate();
+        if (!Plugin.IsInPlayableGame())
+        {
+            _Close();
+            return;
+        }
         if (transform is RectTransform rt && rt.sizeDelta != new Vector2(WinWidth, WinHeight))
             rt.sizeDelta = new Vector2(WinWidth, WinHeight);
         if (VFInput.escape && !VFInput.inputing)
@@ -379,7 +481,8 @@ public class ShieldPlannerWindow : ManualBehaviour
         if (ShieldPlannerUI.IsBusy)
         {
             _statusText.text = $"状态：求解中… {Time.realtimeSinceStartup - ShieldPlannerUI.BusyStart:F0}s（游戏可正常操作）";
-            SetButtonsEnabled(false);
+            SetPrimaryButtonsEnabled(false);
+            RefreshExportButtons(false, false);
             return;
         }
         var planet = GameMain.localPlanet;
@@ -388,14 +491,34 @@ public class ShieldPlannerWindow : ManualBehaviour
             _statusText.text = planet == null
                 ? "状态：当前位于太空/星系视图，操作按钮已禁用"
                 : "状态：气态行星无法放置护盾，操作按钮已禁用";
-            SetButtonsEnabled(false);
+            SetPrimaryButtonsEnabled(false);
+            RefreshExportButtons(false, false);
             return;
         }
         _statusText.text = ShieldPlannerUI.StatusText;
-        SetButtonsEnabled(true);
+        SetPrimaryButtonsEnabled(true);
+        RefreshExportButtons(true, PluginConfig.DebugRecord.Value);
     }
 
-    private void SetButtonsEnabled(bool on)
+    private void RefreshExportButtons(bool planetValid, bool debugEnabled)
+    {
+        int estKB = planetValid ? DiagnosticReportBuilder.EstimateFullBundleKB(GameMain.localPlanet) : 0;
+        if (estKB != _lastEstKB)
+        {
+            _lastEstKB = estKB;
+            var txt = _exportBundleBtn.transform.Find("button-text")?.GetComponent<Text>();
+            if (txt != null)
+                txt.text = estKB > 0 ? $"导出完整包 ~{estKB}KB" : "导出完整包";
+            _exportBundleBtn.tips.tipText =
+                $"仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip{(estKB > 0 ? $"（当前星球预估约 {estKB} KB）" : "")}，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。";
+            _exportBundleBtn.UpdateTip();
+        }
+        bool exportOn = planetValid && debugEnabled;
+        SetButtonEnabled(_copySummaryBtn, exportOn);
+        SetButtonEnabled(_exportBundleBtn, exportOn);
+    }
+
+    private void SetPrimaryButtonsEnabled(bool on)
     {
         SetButtonEnabled(_planBtn, on);
         SetButtonEnabled(_placeBtn, on);
@@ -405,7 +528,7 @@ public class ShieldPlannerWindow : ManualBehaviour
 
     private static void SetButtonEnabled(UIButton btn, bool on)
     {
-        btn.enabled = on;
+        btn.enabled = true; // 保持 UIButton.Update 运行以显示悬停提示，点击由 button.interactable 拦截
         btn.button.interactable = on;
         var t = btn.transform.Find("button-text")?.GetComponent<Text>();
         if (t != null) t.color = on ? new Color(1f, 1f, 1f, 0.9f) : new Color(0.6f, 0.6f, 0.6f, 0.45f);
@@ -417,6 +540,9 @@ public class Banner : MonoBehaviour
 {
     private Text _text = null!;
     private float _until;
+    private BannerTag _tag;
+
+    public bool IsShowingTag(BannerTag tag) => gameObject.activeSelf && _tag == tag;
 
     public static Banner Create()
     {
@@ -446,16 +572,24 @@ public class Banner : MonoBehaviour
         return banner;
     }
 
-    public void Show(string text, float seconds)
+    public void Show(string text, float seconds, BannerTag tag)
     {
+        _tag = tag;
         _text.text = text;
         _until = Time.realtimeSinceStartup + seconds;
         gameObject.SetActive(true);
     }
 
+    public void Hide()
+    {
+        _tag = BannerTag.General;
+        if (_text != null) _text.text = "";
+        if (gameObject.activeSelf) gameObject.SetActive(false);
+    }
+
     private void Update()
     {
-        if (Time.realtimeSinceStartup >= _until)
-            gameObject.SetActive(false);
+        if (!Plugin.IsInPlayableGame() || Time.realtimeSinceStartup >= _until)
+            Hide();
     }
 }

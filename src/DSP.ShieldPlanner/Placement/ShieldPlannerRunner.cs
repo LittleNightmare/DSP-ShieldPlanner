@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Threading;
 using DSP.ShieldPlanner.GameData;
 using DSP.ShieldPlanner.Solver;
 using UnityEngine;
@@ -217,8 +218,9 @@ public static class ShieldPlannerRunner
     }
 
     /// <summary>后台线程：纯算法求解 + 精确 ComputeShader 仿真补洞与剪枝（不触碰任何 Unity API）。</summary>
-    public static PlanOutcome Compute(PlanSnapshot snap)
+    public static PlanOutcome Compute(PlanSnapshot snap, CancellationToken ct = default)
     {
+        ct.ThrowIfCancellationRequested();
         var samples = SphereMath.FibSphere(20000);
         if (snap.MeshVerts.Length > 0)
         {
@@ -227,8 +229,9 @@ public static class ShieldPlannerRunner
             System.Array.Copy(snap.MeshVerts, 0, all, samples.Length, snap.MeshVerts.Length);
             samples = all;
         }
+        ct.ThrowIfCancellationRequested();
         var candidates = SphereCoverSolver.BuildCandidates(snap.GridDeg, snap.Blocked, snap.BlockInflateDeg,
-            snap.VeinBlocked, snap.VeinInflateDeg);
+            snap.VeinBlocked, snap.VeinInflateDeg, ct);
         Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个（判定采样 {samples.Length} 点，含游戏网格顶点 {snap.MeshVerts.Length}），后台求解中…");
 
         if (candidates.Length == 0)
@@ -244,13 +247,15 @@ public static class ShieldPlannerRunner
         }
 
         // 方案 A：基础几何求解（Z-up）
+        ct.ThrowIfCancellationRequested();
         var resultA = SphereCoverSolver.Solve(candidates, samples, snap.Alpha,
-            snap.FullShield ? "20" : "7", 8.0, snap.InitialShields);
+            snap.FullShield ? "20" : "7", 8.0, snap.InitialShields, ct);
         var comboA = new List<SVec3>(resultA.ChosenDirs);
         comboA.AddRange(snap.InitialShields);
-        double verifyA = SphereCoverSolver.Verify(comboA.ToArray(), snap.Alpha, 41000);
+        double verifyA = SphereCoverSolver.Verify(comboA.ToArray(), snap.Alpha, 41000, ct);
 
         // 转换到 Game Y-up 坐标，执行精确 ComputeShader（fieldGenerateShader）补洞与冗余剪枝
+        ct.ThrowIfCancellationRequested();
         var meshGame = snap.MeshVerts.Length > 0
             ? new SVec3[snap.MeshVerts.Length]
             : SphereMath.FibSphere(2617);
@@ -270,11 +275,11 @@ public static class ShieldPlannerRunner
             chosenGameA.Add(SolverToGameSv(d));
 
         var simA = ATFieldSim.Evaluate(
-            ConcatGameDirs(initGame, chosenGameA), meshGame, snap.PlanetRadius, snap.FieldK);
+            ConcatGameDirs(initGame, chosenGameA), meshGame, snap.PlanetRadius, snap.FieldK, ct);
 
         var refine = ATFieldSim.RefineAndPrune(
             chosenGameA, initGame, candGame, meshGame,
-            snap.FullShield, snap.PlanetRadius, snap.FieldK, 12);
+            snap.FullShield, snap.PlanetRadius, snap.FieldK, 12, ct);
 
         var finalDirs = new List<SVec3>(refine.Dirs.Count);
         foreach (var g in refine.Dirs)
@@ -282,7 +287,7 @@ public static class ShieldPlannerRunner
 
         var comboB = new List<SVec3>(finalDirs);
         comboB.AddRange(snap.InitialShields);
-        double verifyB = SphereCoverSolver.Verify(comboB.ToArray(), snap.Alpha, 41000);
+        double verifyB = SphereCoverSolver.Verify(comboB.ToArray(), snap.Alpha, 41000, ct);
         var rep = refine.FinalReport;
 
         Plugin.Log.LogInfo($"[ShieldPlanner] 方案对比：基础 {resultA.ChosenDirs.Count} 盾" +

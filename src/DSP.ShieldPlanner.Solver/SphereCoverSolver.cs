@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
 
 
 namespace DSP.ShieldPlanner.Solver;
@@ -51,8 +52,10 @@ public static class SphereCoverSolver
     /// <param name="seedName">种子布局："7"/"8"/"20"/null=纯贪心。</param>
     /// <param name="seedRepairDeg">种子被禁后的邻域搜索半径(度)。</param>
     /// <param name="initialDirs">初始覆盖源（已有护盾方向，单位向量）；其覆盖计入已覆盖，只补缺口。</param>
+    /// <param name="ct">协作式取消令牌。</param>
     public static CoverResult Solve(SVec3[] candidates, SVec3[] samples, double alphaDeg,
-        string? seedName = null, double seedRepairDeg = 8.0, SVec3[]? initialDirs = null)
+        string? seedName = null, double seedRepairDeg = 8.0, SVec3[]? initialDirs = null,
+        CancellationToken ct = default)
     {
         int words = Words(samples.Length);
         var bucket = new SphereBucketIndex(samples, 3);
@@ -63,6 +66,7 @@ public static class SphereCoverSolver
         var scratch = new List<int>();
         for (int i = 0; i < candidates.Length; i++)
         {
+            if ((i & 255) == 0) ct.ThrowIfCancellationRequested();
             scratch.Clear();
             bucket.QueryInto(candidates[i], alphaDeg, scratch);
             int b = i * words;
@@ -86,6 +90,7 @@ public static class SphereCoverSolver
             var initScratch = new List<int>();
             foreach (var dir in initialDirs)
             {
+                ct.ThrowIfCancellationRequested();
                 initScratch.Clear();
                 initBucket.QueryInto(dir, alphaDeg, initScratch);
                 foreach (int j in initScratch)
@@ -127,6 +132,7 @@ public static class SphereCoverSolver
                 ? new SphereBucketIndex(initialDirs, 16) : null;
             foreach (var s in seeds)
             {
+                ct.ThrowIfCancellationRequested();
                 bool nearExisting = seedBucket != null && seedBucket.Query(s, alphaDeg).Count > 0;
                 if (nearExisting) { skippedSeeds++; continue; }
                 // 最近候选（吸附）
@@ -173,6 +179,7 @@ public static class SphereCoverSolver
             improved = false;
             for (int i = 0; i < chosen.Count; i++)
             {
+                ct.ThrowIfCancellationRequested();
                 int c = chosen[i];
                 // 其余新盾 + 已有盾合并为 others（修复：旧 curCov & ~masks[c] 既丢已有盾又清重叠位）
                 Array.Copy(initMask, others, words);
@@ -232,14 +239,17 @@ public static class SphereCoverSolver
         for (int w = 0; w < words; w++) uncoveredCount += PopCount(uncovered[w]);
         while (true)
         {
+            ct.ThrowIfCancellationRequested();
             bool any = false;
             for (int w = 0; w < words; w++) if (uncovered[w] != 0) { any = true; break; }
             if (!any) break;
 
             int best = -1, bestGain = 0;
             var keep = new List<int>();
+            int iter = 0;
             foreach (int c in active)
             {
+                if ((iter++ & 1023) == 0) ct.ThrowIfCancellationRequested();
                 int g = GainOf(c);
                 if (g > 0)
                 {
@@ -273,6 +283,7 @@ public static class SphereCoverSolver
             removed = false;
             for (int i = chosen.Count - 1; i >= 0; i--)
             {
+                ct.ThrowIfCancellationRequested();
                 bool full = true;
                 Array.Copy(initMask, trial, words);
                 for (int j = 0; j < chosen.Count; j++)
@@ -315,6 +326,7 @@ public static class SphereCoverSolver
             var fineCand = new SphereBucketIndex(candidates, 8);
             while (true)
             {
+                ct.ThrowIfCancellationRequested();
                 // 收集所有未覆盖点（全局扫描——原实现只查第一个洞，洞在禁点区时直接放弃，
                 // 后续洞也不补了（用户实测 99.9951%））
                 var holes = new List<int>();
@@ -322,8 +334,10 @@ public static class SphereCoverSolver
                     if (!fineCov[j]) holes.Add(j);
                 if (holes.Count == 0) break;
                 int best = -1, bestGain = 0;
+                int hIter = 0;
                 foreach (int hole in holes)
                 {
+                    if ((hIter++ & 63) == 0) ct.ThrowIfCancellationRequested();
                     foreach (int c in fineCand.Query(fine[hole], alphaDeg))
                     {
                         if (chosen.Contains(c)) continue;
@@ -360,13 +374,14 @@ public static class SphereCoverSolver
     }
 
     /// <summary>独立验证：用不同规模的 Fibonacci 采样复验覆盖率。</summary>
-    public static double Verify(SVec3[] chosenDirs, double alphaDeg, int nIndep)
+    public static double Verify(SVec3[] chosenDirs, double alphaDeg, int nIndep, CancellationToken ct = default)
     {
         var indep = SphereMath.FibSphere(nIndep);
         var bucket = new SphereBucketIndex(indep, 3);
         var covered = new bool[indep.Length];
         foreach (var c in chosenDirs)
         {
+            ct.ThrowIfCancellationRequested();
             foreach (int j in bucket.Query(c, alphaDeg)) covered[j] = true;
         }
         int n = 0;
@@ -377,7 +392,7 @@ public static class SphereCoverSolver
     /// <summary>构建经纬网格候选点，剔除禁点膨胀区。
     /// 建筑等禁点按 inflateDeg 剔除；矿脉按 veinInflateDeg 独立剔除（两套膨胀互不影响）。</summary>
     public static SVec3[] BuildCandidates(double gridDeg, SVec3[] blocked, double inflateDeg,
-        SVec3[] veinBlocked, double veinInflateDeg)
+        SVec3[] veinBlocked, double veinInflateDeg, CancellationToken ct = default)
     {
         var list = new List<SVec3>();
         // 禁点分桶：O(候选×禁点) → O(候选)，传送带密集星球（几十万禁点）不卡。
@@ -387,6 +402,7 @@ public static class SphereCoverSolver
         var scratch = new List<int>();
         for (double lat = -90; lat <= 90 + 1e-9; lat += gridDeg)
         {
+            ct.ThrowIfCancellationRequested();
             for (double lon = 0; lon < 360 - 1e-9; lon += gridDeg)
             {
                 var v = SphereMath.LatLon(lat, lon);

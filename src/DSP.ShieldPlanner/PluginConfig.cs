@@ -27,9 +27,7 @@ public static class PluginConfig
     /// <summary>候选网格间隔（度，仅高级 cfg 调整，不在面板暴露）。</summary>
     public static ConfigEntry<float> GridDeg = null!;
 
-    // —— 快捷键（默认只绑 F8 面板；F9/F10/F11/F12 默认不绑定，按需在 cfg [Hotkeys] 里绑定）——
-    /// <summary>打开/关闭设置面板（默认 Ctrl+Shift+F8，唯一默认绑定——其余功能都靠面板按钮）。</summary>
-    public static ConfigEntry<KeyboardShortcut> HotkeyTogglePanel = null!;
+    // —— 快捷键（面板开关已由 CommonAPI 接入游戏「设置 → 按键」；F9/F10/F11/F12 默认不绑定，按需在 cfg [Hotkeys] 里绑定）——
     /// <summary>只计算计划（默认不绑定）。</summary>
     public static ConfigEntry<KeyboardShortcut> HotkeyPlan = null!;
     /// <summary>计算并代拍（默认不绑定）。</summary>
@@ -38,6 +36,10 @@ public static class PluginConfig
     public static ConfigEntry<KeyboardShortcut> HotkeyBlueprint = null!;
     /// <summary>实测诊断（默认不绑定）。</summary>
     public static ConfigEntry<KeyboardShortcut> HotkeyDiagnostic = null!;
+
+    // —— 调试与排障导出 ——
+    /// <summary>开启调试记录：求解时额外采集轨迹，并解锁面板「复制摘要」与「导出完整包」按钮。</summary>
+    public static ConfigEntry<bool> DebugRecord = null!;
 
     public static void Init(ConfigFile config)
     {
@@ -50,9 +52,6 @@ public static class PluginConfig
         BlockInflateDeg = config.Bind("Block", "BlockInflateDeg", 1.5f, "禁点膨胀（度，有效范围 0.5°~4.0°）");
         GridDeg = config.Bind("Block", "GridDeg", 1.0f, "候选网格间隔（度，仅高级 cfg 调整，建议保持 1.0°）");
 
-        HotkeyTogglePanel = config.Bind("Hotkeys", "TogglePanel",
-            new KeyboardShortcut(KeyCode.F8, KeyCode.LeftControl, KeyCode.LeftShift),
-            "打开/关闭设置面板（默认 Ctrl+Shift+F8；唯一默认绑定，其余功能用面板按钮或自行绑定）");
         HotkeyPlan = config.Bind("Hotkeys", "Plan",
             KeyboardShortcut.Empty,
             "只计算计划（默认不绑定；格式如 LeftControl + LeftShift + F9，留空=不绑定）");
@@ -65,5 +64,8 @@ public static class PluginConfig
         HotkeyDiagnostic = config.Bind("Hotkeys", "Diagnostic",
             KeyboardShortcut.Empty,
             "实测诊断（默认不绑定；格式如 LeftControl + LeftShift + F12）");
+
+        DebugRecord = config.Bind("Debug", "DebugRecord", false,
+            "开启调试记录：求解时额外采集轨迹，并解锁面板「复制摘要」与「导出完整包」按钮");
     }
 }

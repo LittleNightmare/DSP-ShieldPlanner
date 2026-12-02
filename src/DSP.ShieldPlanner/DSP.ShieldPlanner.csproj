@@ -25,6 +25,14 @@
     <ProjectReference Include="..\DSP.ShieldPlanner.Solver\DSP.ShieldPlanner.Solver.csproj" />
   </ItemGroup>
 
+  <!-- r2modman 默认路径（支持 -p:R2Profile=xxx / -p:R2ProfileDir=... / -p:CommonApiDll=... 覆盖） -->
+  <PropertyGroup>
+    <R2Profile Condition="'$(R2Profile)' == ''">Default</R2Profile>
+    <R2ProfileDir Condition="'$(R2ProfileDir)' == '' and '$(APPDATA)' != ''">$(APPDATA)\r2modmanPlus-local\DysonSphereProgram\profiles\$(R2Profile)</R2ProfileDir>
+    <CommonApiDll Condition="'$(CommonApiDll)' == '' and Exists('..\..\lib\CommonAPI.dll')">..\..\lib\CommonAPI.dll</CommonApiDll>
+    <CommonApiDll Condition="'$(CommonApiDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\plugins\CommonAPI-CommonAPI\CommonAPI.dll</CommonApiDll>
+  </PropertyGroup>
+
   <!-- BepInEx 运行时（从 r2modman profile 提取，版本 5.4.23.4） -->
   <ItemGroup>
     <Reference Include="BepInEx">
@@ -33,6 +41,10 @@
     </Reference>
     <Reference Include="0Harmony">
       <HintPath>..\..\lib\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="CommonAPI">
+      <HintPath>$(CommonApiDll)</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>
