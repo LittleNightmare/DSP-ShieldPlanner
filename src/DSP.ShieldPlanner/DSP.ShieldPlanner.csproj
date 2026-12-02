@@ -25,22 +25,26 @@
     <ProjectReference Include="..\DSP.ShieldPlanner.Solver\DSP.ShieldPlanner.Solver.csproj" />
   </ItemGroup>
 
-  <!-- r2modman 默认路径（支持 -p:R2Profile=xxx / -p:R2ProfileDir=... / -p:CommonApiDll=... 覆盖） -->
+  <!-- r2modman 默认路径（支持 -p:R2Profile=xxx / -p:R2ProfileDir=... / -p:BepInExDll=... / -p:HarmonyDll=... / -p:CommonApiDll=... 覆盖） -->
   <PropertyGroup>
     <R2Profile Condition="'$(R2Profile)' == ''">Default</R2Profile>
     <R2ProfileDir Condition="'$(R2ProfileDir)' == '' and '$(APPDATA)' != ''">$(APPDATA)\r2modmanPlus-local\DysonSphereProgram\profiles\$(R2Profile)</R2ProfileDir>
+    <BepInExDll Condition="'$(BepInExDll)' == '' and Exists('..\..\lib\BepInEx.dll')">..\..\lib\BepInEx.dll</BepInExDll>
+    <BepInExDll Condition="'$(BepInExDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\core\BepInEx.dll</BepInExDll>
+    <HarmonyDll Condition="'$(HarmonyDll)' == '' and Exists('..\..\lib\0Harmony.dll')">..\..\lib\0Harmony.dll</HarmonyDll>
+    <HarmonyDll Condition="'$(HarmonyDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\core\0Harmony.dll</HarmonyDll>
     <CommonApiDll Condition="'$(CommonApiDll)' == '' and Exists('..\..\lib\CommonAPI.dll')">..\..\lib\CommonAPI.dll</CommonApiDll>
     <CommonApiDll Condition="'$(CommonApiDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\plugins\CommonAPI-CommonAPI\CommonAPI.dll</CommonApiDll>
   </PropertyGroup>
 
-  <!-- BepInEx 运行时（从 r2modman profile 提取，版本 5.4.23.4） -->
+  <!-- BepInEx / Harmony / CommonAPI 运行时引用 -->
   <ItemGroup>
     <Reference Include="BepInEx">
-      <HintPath>..\..\lib\BepInEx.dll</HintPath>
+      <HintPath>$(BepInExDll)</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="0Harmony">
-      <HintPath>..\..\lib\0Harmony.dll</HintPath>
+      <HintPath>$(HarmonyDll)</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="CommonAPI">
