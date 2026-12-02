@@ -745,5 +745,5 @@ public static class PluginInfo
 {
     public const string PLUGIN_GUID = "dsp.shieldplanner";
     public const string PLUGIN_NAME = "DSP ShieldPlanner";
-    public const string PLUGIN_VERSION = "0.6.0";
+    public const string PLUGIN_VERSION = "0.7.0";
 }

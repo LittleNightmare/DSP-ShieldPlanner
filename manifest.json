@@ -1,9 +1,10 @@
 {
     "name": "DSPShieldPlanner",
-    "version_number": "0.6.0",
-    "website_url": "",
-    "description": "戴森球计划 · 护盾规划器：读取星球真实数据，球面覆盖求解（护盾最省数量 / 避开建筑与矿脉），一键批量放置（代拍，绝对坐标）或生成全球蓝图粘贴，读官方防御覆盖度实测验证。\nDyson Sphere Program shield planner: solves spherical coverage for minimal shield count while avoiding buildings; one-click placement or global blueprint; verifies against the official defence-coverage ratio.",
+    "version_number": "0.7.0",
+    "website_url": "https://github.com/LittleNightmare/DSP-ShieldPlanner",
+    "description": "Planetary shield planner for DSP: minimal shield layouts avoiding buildings, veins & Dark Fog, with one-click placement or global blueprint. 戴森球计划行星护盾规划器：自动避开建筑/矿脉/黑雾，一键代拍或生成全球蓝图。",
     "dependencies": [
-        "xiaoye97-BepInEx-5.4.17"
+        "xiaoye97-BepInEx-5.4.17",
+        "CommonAPI-CommonAPI-1.6.7"
     ]
 }
