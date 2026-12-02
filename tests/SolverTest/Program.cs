@@ -311,6 +311,36 @@ class Program
                 $"cancelled={asyncCancelled} 耗时={sw17.ElapsedMilliseconds}ms");
         }
 
+        // 场景 18：变半径禁区 BlockedZone（模拟黑雾 20° 引怪圈 + 4.1° 地热坑）
+        {
+            var z1 = SphereMath.LatLon(0, 90);
+            var z2 = SphereMath.LatLon(30, 210);
+            var zones = new[]
+            {
+                new BlockedZone(z1, 20.0),
+                new BlockedZone(z2, 4.1),
+            };
+            var cands18 = SphereCoverSolver.BuildCandidates(1.0, Array.Empty<SVec3>(), 1.5,
+                Array.Empty<SVec3>(), 1.5, zones);
+            bool anyInside = false;
+            double cos1 = Math.Cos(20.0 * Math.PI / 180.0);
+            double cos2 = Math.Cos(4.1 * Math.PI / 180.0);
+            foreach (var c in cands18)
+            {
+                if (SVec3.Dot(c, z1) >= cos1 + 1e-9 || SVec3.Dot(c, z2) >= cos2 + 1e-9)
+                {
+                    anyInside = true;
+                    break;
+                }
+            }
+            var res18 = SphereCoverSolver.Solve(cands18, SphereMath.FibSphere(20000), 38.05, "20", 8.0);
+            double verify18 = SphereCoverSolver.Verify(res18.ChosenDirs.ToArray(), 38.05, 41000);
+            Console.WriteLine($"  [场景18] 黑雾变半径禁区: 候选={cands18.Length} 盾数={res18.Chosen.Count} 覆盖={res18.Coverage * 100:F2}% 复验={verify18 * 100:F4}%");
+            Check("黑雾变半径禁区_剔除与覆盖",
+                !anyInside && res18.Coverage >= 0.9999 && verify18 >= 0.9999,
+                $"anyInside={anyInside} 盾数={res18.Chosen.Count} 复验={verify18 * 100:F4}%");
+        }
+
         Console.WriteLine(_fail == 0 ? "\n全部通过 ✅" : $"\n{_fail} 个失败 ❌");
         Environment.Exit(_fail == 0 ? 0 : 1);
     }
