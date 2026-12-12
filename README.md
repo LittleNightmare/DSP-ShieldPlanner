@@ -35,8 +35,9 @@
 - **自动计算覆盖角 α（默认开启）**：自动按当前星球大小适配覆盖半径，一般保持开启即可；关闭后可手动微调覆盖角。
 
 ### 避让设置
-- **建筑避让缓冲**：控制新护盾与已有工厂建筑（含预建造）之间的最小距离。
+- **建筑避让缓冲（默认 `0.5°`，可调 `0.0°~4.0°`）**：新护盾与已有工厂建筑（含预建造）之间的**额外**安全留白。避让判定本身基于游戏真实物理碰撞体（`ColliderData` 精确包围盒），因此 `0.0°` 也能保证贴边不重叠，缓冲只用于按喜好留出额外空地。
 - **避开矿脉 + 矿脉避让缓冲（默认开启）**：防止护盾压在矿簇上影响后期采矿。
+- **避开装饰植被（默认开启）**：只避开你**手动种植/移植**的造景植被（含基地花盆），天然野生植被不避让，护盾仍可正常铺设。
 - **黑雾避让模式（4 档）**：
   - **无视**：不避开黑雾，适合准备先推平黑雾再建造的场景。
   - **仅地热坑**：只避开黑雾基地核心与未填埋的基地坑，为后期拍**地热发电站**留位，外围黑雾建筑不挡路。
@@ -59,6 +60,8 @@
 ### 架构与核心算法
 - **主线程 / 后台线程隔离**：`ShieldPlannerRunner.Snapshot`（主线程采集快照）→ `Task.Run(Compute)`（后台纯 C# 求解，支持 `CancellationToken` 协作取消）→ `Finalize`（主线程格点吸附与落地）。
 - **零依赖求解器（`DSP.ShieldPlanner.Solver`）**：`netstandard2.0` 纯 BCL 实现（自实现 `SVec3` 与 3D 分桶 `SphereBucketIndex`）。流程：种子布局（20 盾 `{0, ±20.9°, ±58.9°}` / 7 盾五边形双锥）→ 种子修复 → 松弛 → 位打包贪心补漏 → 删除测试 → 独立网格复验；随后由 `ATFieldSim` 复现游戏 `fieldGenerateShader`（`smax` 融合 + 实时 `_K` + 切向 5 点采样）做精确补洞与冗余剪枝。
+- **真实碰撞体避让**：`FactoryScanner.ScanBuildingColliders` 读 `entityPool` / `prebuildPool` 的 `ColliderData`（`planet.physics.colChunks`，600 块）生成变半径禁区；`PrebuildPlacer.IsClearForShield` 复现 `NearColliderLogic` 的 17 点切平面采样做 O(1) 分桶查询，Box/Capsule/Sphere 均按真实包围盒判定。
+- **装饰植被避让**：`FactoryScanner.ScanPlantedVeges` 按 `VegeData` 口径（`id>0 && protoId>0 && protoId<9999 && !original`）识别玩家造景植被，植被碰撞体在 `colChunks` 中为 `EObjectType.Vegetable` 且 `isForBuild == false`。
 - **黑雾与变半径禁区**：`FactoryScanner.ScanDarkFog` 读取 `enemySystem`（`bases` / `turrets`）、`ruinPool`（`kBaseRuinModelIndex = 406`）与 `planet.physics` 真实建造碰撞体（`ColliderData`，含长导轨旋转包围盒采样），输出 `BlockedZone` 给求解器，并在 `PrebuildPlacer.IsClearForShield` 落地前做精确 OBB/胶囊/球体碰撞检查。
 - **官方口径与参数**：满盾覆盖角由 `α = 2·asin((R + 60.8) / (4R))` 按星球 `realRadius` 推导（R=200m 时 `38.05°`）；官方覆盖率读取 `PlanetATField.globeFillRatio`（球壳完整度）与 `globeDefenceCoveryRatio`（防降落覆盖）。
 
@@ -68,7 +71,7 @@
 # 编译 mod（默认从 r2modman Default profile 解析 BepInEx/Harmony/CommonAPI）
 dotnet build src/DSP.ShieldPlanner/DSP.ShieldPlanner.csproj -c Release
 
-# 运行求解器回归测试（18 场景：覆盖/补洞/10万禁点性能/映射自洽/Shader仿真/协作取消/黑雾变半径禁区）
+# 运行求解器回归测试（19 场景：覆盖/补洞/10万禁点性能/映射自洽/Shader仿真/协作取消/黑雾与碰撞体变半径禁区）
 dotnet run --project tests/SolverTest -c Release
 
 # 编译并部署到 r2modman Default profile（需先关闭游戏）
@@ -83,14 +86,15 @@ bash scripts/build-thunderstore.sh
 ### 目录结构
 
 - `src/DSP.ShieldPlanner.Solver/` — 纯算法库（`netstandard2.0` 零依赖）：球面覆盖求解、3D 分桶、`ATFieldSim`
-- `src/DSP.ShieldPlanner/` — mod 本体：快照扫描、黑雾碰撞检测、代拍与七区蓝图生成、原生 UI、三档诊断导出
-- `tests/SolverTest/` — 18 场景控制台回归测试
+- `src/DSP.ShieldPlanner/` — mod 本体：快照扫描、真实碰撞体与黑雾避让、代拍与七区蓝图生成、原生 UI、三档诊断导出
+- `tests/SolverTest/` — 19 场景控制台回归测试
 - `docs/TODO.md` — 蓝图机制反编译结论、边界安全定案与后续计划
 - `docs/game-api-notes.md` — 反编译确认的游戏 API 笔记
 - `tools/prototype/` — Python 研究原型、蓝图解析与校准脚本
 
 ### 版本历史
 
+- **v0.8.0**：玩家建筑与预建造统一接入 `planet.physics` 真实物理碰撞体（`colChunks` 600 块 O(1) 查询），「建筑避让缓冲」升级为纯额外留白（下限 `0.0°`）；新增 `0.10.35` 手动种植装饰植被避让开关；求解器变半径禁区改为空间分桶提前退出。
 - **v0.7.0**：新增 4 档黑雾避让模式（无视 / 仅地热坑 / 黑雾建筑 / 引怪范围 + 余量滑块）与基于游戏 `planet.physics` 真实 `ColliderData` 的精确碰撞检测（修复导轨与黑雾建筑叠拍）；接入 CommonAPI 按键绑定、游戏生命周期取消保护与三档排障导出。
 - **v0.6**：重构游戏内面板排版与生命周期驱动；清理无效死选项；修复 Y-up/Z-up 坐标系对齐与 `ATFieldSim` 精确 Shader 补洞剪枝；补齐放置前重叠检测与水面地基提示。
 - **v0.5**：区分「球壳完整度」与「防降落覆盖」口径；纳入 2617 游戏物理网格顶点；覆盖角 α 按星球半径动态计算。

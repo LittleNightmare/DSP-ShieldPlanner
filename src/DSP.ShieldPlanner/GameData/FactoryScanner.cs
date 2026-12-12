@@ -21,11 +21,36 @@ public sealed class DarkFogScanResult
 {
     public List<Vector3> BuildingDirs = new();
     public List<(Vector3 Dir, float RadiusM)> Zones = new();
+    /// <summary>黑雾地面建筑的真实物理碰撞体禁区（规划时叠加建筑额外留白）。</summary>
+    public List<(Vector3 Dir, float RadiusM)> BuildingColliderZones = new();
     public int ActiveBases;
     public int Craters;
     public int Buildings;
     public int AggroZones;
     public float MaxRadiusM;
+}
+
+/// <summary>玩家建筑/预建造碰撞体扫描结果。</summary>
+public sealed class BuildingScanResult
+{
+    /// <summary>按真实建造碰撞体（或回退点）生成的变半径禁区，半径单位米。</summary>
+    public List<(Vector3 Dir, float RadiusM)> Zones = new();
+    /// <summary>建筑数（不含行星护盾发生器）。</summary>
+    public int BuildingCount;
+    /// <summary>已有护盾发生器数（同时作为独立禁区避免叠放）。</summary>
+    public int ShieldCount;
+    /// <summary>无碰撞体、按圆心回退的建筑数。</summary>
+    public int ColliderFallbackCount;
+}
+
+/// <summary>手动种植装饰植被扫描结果。</summary>
+public sealed class VegeScanResult
+{
+    /// <summary>按植被碰撞体（或回退点）生成的变半径禁区，半径单位米。</summary>
+    public List<(Vector3 Dir, float RadiusM)> Zones = new();
+    /// <summary>无有效碰撞体的装饰植被世界坐标（供代拍近距离兜底）。</summary>
+    public List<Vector3> NoColliderPositions = new();
+    public int Count;
 }
 
 /// <summary>
@@ -118,6 +143,19 @@ public static class FactoryScanner
         return false;
     }
 
+    /// <summary>含高度修正的重叠判定：建筑中心可能高于地表（如物流塔/高空传送带），
+    /// 地面格点按径向投影到碰撞体中心高度再判定，避免漏检。</summary>
+    public static bool OverlapsColliderHorizontal(in ColliderData cd, Vector3 point, float clearanceM)
+    {
+        Vector3 p = point;
+        if (cd.pos.sqrMagnitude > 0.01f && point.sqrMagnitude > 0.01f)
+        {
+            float dh = Mathf.Abs(cd.pos.magnitude - point.magnitude);
+            if (dh < 30f) p = point.normalized * cd.pos.magnitude;
+        }
+        return OverlapsCollider(in cd, p, clearanceM);
+    }
+
     private static void AddZoneClamped(DarkFogScanResult res, Vector3 dir, float radiusM, bool isAggro)
     {
         if (dir.sqrMagnitude <= 0.01f) return;
@@ -126,90 +164,210 @@ public static class FactoryScanner
         if (radiusM > res.MaxRadiusM) res.MaxRadiusM = radiusM;
     }
 
-    /// <summary>把黑雾建筑的真实物理碰撞体采样为精确禁区（覆盖长导轨、建造节点与大型建筑轮廓）。</summary>
-    private static void AddColliderZones(PlanetPhysics physics, int colliderId, float clearanceM, DarkFogScanResult res)
+    /// <summary>
+    /// 把对象链表上的真实物理碰撞体采样为精确禁区（覆盖长导轨、建造节点与大型建筑轮廓）。
+    /// requireForBuild=true 取建造碰撞体（建筑/黑雾），false 取非建造碰撞体（装饰植被）。
+    /// </summary>
+    /// <returns>是否至少生成了一个禁区。</returns>
+    private static bool AddColliderZones(PlanetPhysics physics, int colliderId, bool requireForBuild,
+        float clearanceM, List<(Vector3 Dir, float RadiusM)> zones)
     {
+        int before = zones.Count;
         int colId = colliderId;
         int guard = 0;
         while (colId > 0 && guard++ < 32)
         {
             ColliderData cd = physics.GetColliderData(colId);
             colId = cd.link;
-            if (cd.idType == 0 || !cd.isForBuild || cd.pos.sqrMagnitude <= 0.01f) continue;
+            if (cd.idType == 0 || cd.pos.sqrMagnitude <= 0.01f) continue;
+            if (requireForBuild ? !cd.isForBuild : cd.isForBuild) continue;
 
             switch (cd.shape)
             {
                 case EColliderShape.Sphere:
-                    AddZoneClamped(res, cd.pos, cd.radius + clearanceM, isAggro: false);
+                    zones.Add((cd.pos.normalized, cd.radius + clearanceM));
                     break;
                 case EColliderShape.Capsule:
                 {
-                    float halfLen = cd.ext.magnitude;
+                    // 只取切平面分量：竖直胶囊（物流塔等）投影后长度≈0 → 单点，避免沿径向重复叠加。
+                    Vector3 n = cd.pos.normalized;
+                    Vector3 horizExt = cd.ext - n * Vector3.Dot(cd.ext, n);
+                    float halfLen = horizExt.magnitude;
                     if (halfLen <= 2.5f)
                     {
-                        AddZoneClamped(res, cd.pos, halfLen + cd.radius + clearanceM, isAggro: false);
+                        zones.Add((cd.pos.normalized, halfLen + cd.radius + clearanceM));
                     }
                     else
                     {
                         int steps = Mathf.Max(2, Mathf.CeilToInt(2f * halfLen / 2.5f));
-                        Vector3 a = cd.pos - cd.ext;
-                        Vector3 b = cd.pos + cd.ext;
+                        Vector3 dir = horizExt / halfLen;
                         float r = cd.radius + clearanceM;
                         for (int s = 0; s <= steps; s++)
-                            AddZoneClamped(res, Vector3.Lerp(a, b, (float)s / steps), r, isAggro: false);
+                        {
+                            float t = -halfLen + (2f * halfLen) * s / steps;
+                            Vector3 p = cd.pos + dir * t;
+                            if (p.sqrMagnitude > 0.01f) zones.Add((p.normalized, r));
+                        }
                     }
                     break;
                 }
                 case EColliderShape.Box:
                 {
-                    float ax = Mathf.Abs(cd.ext.x);
-                    float ay = Mathf.Abs(cd.ext.y);
-                    float az = Mathf.Abs(cd.ext.z);
-                    float longExt;
-                    Vector3 axis;
-                    float otherA, otherB;
-                    if (ax >= ay && ax >= az)
-                    {
-                        longExt = ax;
-                        axis = Vector3.right;
-                        otherA = ay;
-                        otherB = az;
-                    }
-                    else if (ay >= ax && ay >= az)
-                    {
-                        longExt = ay;
-                        axis = Vector3.up;
-                        otherA = ax;
-                        otherB = az;
-                    }
-                    else
-                    {
-                        longExt = az;
-                        axis = Vector3.forward;
-                        otherA = ax;
-                        otherB = ay;
-                    }
+                    Vector3 n = cd.pos.normalized;
+                    Vector3 upAxis = cd.q * Vector3.up;
+                    bool upright = Mathf.Abs(Vector3.Dot(upAxis, n)) > 0.7f;
 
-                    if (longExt <= 3.0f)
+                    if (upright)
                     {
-                        float r = Mathf.Sqrt(ax * ax + az * az) + clearanceM;
-                        AddZoneClamped(res, cd.pos, r, isAggro: false);
+                        // 直立建筑：只用箱体自身水平轴，避免任意切向投影丢失 45° 斜向细长箱体的主轴。
+                        float ax = Mathf.Abs(cd.ext.x);
+                        float az = Mathf.Abs(cd.ext.z);
+                        float longH = Mathf.Max(ax, az);
+                        float shortH = Mathf.Min(ax, az);
+                        if (longH > 3.0f && longH > shortH * 1.5f)
+                        {
+                            Vector3 axis = ax >= az ? (cd.q * Vector3.right) : (cd.q * Vector3.forward);
+                            axis.Normalize();
+                            int steps = Mathf.Max(2, Mathf.CeilToInt(2f * longH / 2.5f));
+                            float r = shortH + clearanceM;
+                            for (int s = 0; s <= steps; s++)
+                            {
+                                float t = -longH + (2f * longH) * s / steps;
+                                Vector3 p = cd.pos + axis * t;
+                                if (p.sqrMagnitude > 0.01f) zones.Add((p.normalized, r));
+                            }
+                        }
+                        else
+                        {
+                            zones.Add((n, Mathf.Sqrt(ax * ax + az * az) + clearanceM));
+                        }
                     }
                     else
                     {
-                        float crossR = Mathf.Max(otherA, otherB) + clearanceM;
-                        int steps = Mathf.Max(2, Mathf.CeilToInt(2f * longExt / 2.5f));
-                        for (int s = 0; s <= steps; s++)
+                        // 倾斜/贴壁箱体：保留 3 轴最长轴采样。
+                        float ax = Mathf.Abs(cd.ext.x);
+                        float ay = Mathf.Abs(cd.ext.y);
+                        float az = Mathf.Abs(cd.ext.z);
+                        float longExt;
+                        Vector3 axis;
+                        float otherA, otherB;
+                        if (ax >= ay && ax >= az)
                         {
-                            float t = -longExt + (2f * longExt) * s / steps;
-                            Vector3 p = cd.pos + cd.q * (axis * t);
-                            AddZoneClamped(res, p, crossR, isAggro: false);
+                            longExt = ax;
+                            axis = Vector3.right;
+                            otherA = ay;
+                            otherB = az;
+                        }
+                        else if (ay >= ax && ay >= az)
+                        {
+                            longExt = ay;
+                            axis = Vector3.up;
+                            otherA = ax;
+                            otherB = az;
+                        }
+                        else
+                        {
+                            longExt = az;
+                            axis = Vector3.forward;
+                            otherA = ax;
+                            otherB = ay;
+                        }
+
+                        if (longExt <= 3.0f)
+                        {
+                            zones.Add((n, Mathf.Sqrt(ax * ax + az * az) + clearanceM));
+                        }
+                        else
+                        {
+                            float crossR = Mathf.Max(otherA, otherB) + clearanceM;
+                            int steps = Mathf.Max(2, Mathf.CeilToInt(2f * longExt / 2.5f));
+                            for (int s = 0; s <= steps; s++)
+                            {
+                                float t = -longExt + (2f * longExt) * s / steps;
+                                Vector3 p = cd.pos + cd.q * (axis * t);
+                                if (p.sqrMagnitude > 0.01f) zones.Add((p.normalized, crossR));
+                            }
                         }
                     }
                     break;
                 }
             }
         }
+        return zones.Count > before;
+    }
+
+    /// <summary>手动种植的装饰植被：排除天然野生（original）与占位 9999。</summary>
+    internal static bool IsPlantedDecorativeVege(in VegeData v)
+        => v.id > 0 && v.protoId > 0 && v.protoId < 9999 && !v.original;
+
+    /// <summary>
+    /// 扫描玩家建筑（entityPool）与预建造（prebuildPool）的真实建造碰撞体 → 变半径禁区。
+    /// 护盾发生器单独计数（仅作小半径禁区防叠放），不计入建筑数。
+    /// </summary>
+    public static BuildingScanResult ScanBuildingColliders(PlanetFactory factory, int shieldProtoId)
+    {
+        var res = new BuildingScanResult();
+        var physics = factory.planet?.physics;
+
+        var pool = factory.entityPool;
+        for (int i = 1; i < factory.entityCursor; i++)
+        {
+            var e = pool[i];
+            if (e.protoId <= 0 || e.pos.sqrMagnitude <= 0.01f) continue;
+            bool isShield = e.protoId == shieldProtoId;
+            if (isShield) res.ShieldCount++;
+            else res.BuildingCount++;
+            AddOrFallback(physics, e.colliderId, e.pos, res, allowCollider: true);
+        }
+
+        var ppool = factory.prebuildPool;
+        for (int i = 1; i < factory.prebuildCursor; i++)
+        {
+            var p = ppool[i];
+            if (p.protoId <= 0 || p.pos.sqrMagnitude <= 0.01f) continue;
+            bool isShield = p.protoId == shieldProtoId;
+            if (isShield) res.ShieldCount++;
+            else res.BuildingCount++;
+            AddOrFallback(physics, p.colliderId, new Vector3((float)p.pos.x, (float)p.pos.y, (float)p.pos.z),
+                res, allowCollider: true);
+        }
+
+        return res;
+    }
+
+    private static void AddOrFallback(PlanetPhysics? physics, int colliderId, Vector3 pos,
+        BuildingScanResult res, bool allowCollider)
+    {
+        if (allowCollider && physics != null && colliderId > 0 &&
+            AddColliderZones(physics, colliderId, requireForBuild: true, ShieldHalfRadiusM, res.Zones))
+            return;
+        res.Zones.Add((pos.normalized, ShieldHalfRadiusM + 1.0f));
+        if (allowCollider) res.ColliderFallbackCount++;
+    }
+
+    /// <summary>
+    /// 扫描手动种植的装饰植被（0.10.35 植被移植/造景）。
+    /// 判定口径：vegePool 中 id==索引、protoId 有效且非 9999、original==false（stateFlags 0x80 为天然野生）。
+    /// 植被碰撞体在 colChunks 中为 EObjectType.Vegetable 且 isForBuild==false。
+    /// </summary>
+    public static VegeScanResult ScanPlantedVeges(PlanetFactory factory)
+    {
+        var res = new VegeScanResult();
+        var physics = factory.planet?.physics;
+        var pool = factory.vegePool;
+        if (pool == null) return res;
+        for (int i = 1; i < factory.vegeCursor; i++)
+        {
+            ref var v = ref pool[i];
+            if (v.id != i || !IsPlantedDecorativeVege(in v) || v.pos.sqrMagnitude <= 0.01f) continue;
+            res.Count++;
+            if (physics != null && v.colliderId > 0 &&
+                AddColliderZones(physics, v.colliderId, requireForBuild: false, ShieldHalfRadiusM, res.Zones))
+                continue;
+            res.Zones.Add((v.pos.normalized, ShieldHalfRadiusM + 0.8f));
+            res.NoColliderPositions.Add(v.pos);
+        }
+        return res;
     }
 
     /// <summary>按指定避让模式扫描当前星球的黑雾基地、地热坑、地面建筑与警戒/炮塔射程。</summary>
@@ -275,7 +433,7 @@ public static class FactoryScanner
                 res.BuildingDirs.Add(pos.normalized);
                 res.Buildings++;
                 if (physics != null && e.colliderId > 0)
-                    AddColliderZones(physics, e.colliderId, ShieldHalfRadiusM, res);
+                    AddColliderZones(physics, e.colliderId, requireForBuild: true, ShieldHalfRadiusM, res.BuildingColliderZones);
             }
         }
 

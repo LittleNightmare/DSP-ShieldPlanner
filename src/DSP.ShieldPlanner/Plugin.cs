@@ -498,6 +498,7 @@ public class Plugin : BaseUnityPlugin
             BlockInflateDeg = PluginConfig.BlockInflateDeg.Value,
             DarkFogMode = PluginConfig.DarkFogMode.Value,
             DarkFogAggroMarginM = PluginConfig.DarkFogAggroMarginM.Value,
+            BlockPlantedVege = PluginConfig.BlockPlantedVege.Value,
         };
         var snap = ShieldPlannerRunner.Snapshot(opt);
         if (snap == null) return;
@@ -605,9 +606,19 @@ public class Plugin : BaseUnityPlugin
             }
             else
             {
+                bool avoidVege = snap?.BlockPlantedVege ?? PluginConfig.BlockPlantedVege.Value;
+                List<Vector3>? vegeNoCollider = null;
+                if (avoidVege && snap != null && snap.PlantedVegeNoColliderPositions.Length > 0)
+                {
+                    var src = snap.PlantedVegeNoColliderPositions;
+                    vegeNoCollider = new List<Vector3>(src.Length);
+                    for (int i = 0; i < src.Length; i++)
+                        vegeNoCollider.Add(new Vector3(src[i].X, src[i].Y, src[i].Z));
+                }
                 ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail, out int waterCount,
                     snap?.DarkFogMode ?? PluginConfig.DarkFogMode.Value,
-                    snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value);
+                    snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value,
+                    avoidVege, vegeNoCollider);
                 RecordLastSolve(planet, place ? "代拍" : "计划", snap, outcome, place, ok, fail, waterCount);
                 string shaderTag = outcome.FullShield
                     ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"
@@ -745,5 +756,5 @@ public static class PluginInfo
 {
     public const string PLUGIN_GUID = "dsp.shieldplanner";
     public const string PLUGIN_NAME = "DSP ShieldPlanner";
-    public const string PLUGIN_VERSION = "0.7.0";
+    public const string PLUGIN_VERSION = "0.8.0";
 }

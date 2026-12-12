@@ -341,6 +341,75 @@ class Program
                 $"anyInside={anyInside} 盾数={res18.Chosen.Count} 复验={verify18 * 100:F4}%");
         }
 
+        // 场景 19：变半径禁区分桶（AnyZoneHit）与暴力判定一致性（5000 小禁区 + 2 大禁区）
+        {
+            var rnd = new Random(19);
+            var zones = new List<BlockedZone>();
+            var smallChordSq = new List<float>();
+            var smallDirs = new List<SVec3>();
+            double maxSmall = 0.0;
+            for (int i = 0; i < 5000; i++)
+            {
+                double lat = rnd.NextDouble() * 180.0 - 90.0;
+                double lon = rnd.NextDouble() * 360.0;
+                double r = 0.8 + rnd.NextDouble() * 2.7;   // 0.8°~3.5°
+                var d = SphereMath.LatLon(lat, lon);
+                zones.Add(new BlockedZone(d, r));
+                smallDirs.Add(d);
+                double chord = SphereMath.ChordOf(r);
+                smallChordSq.Add((float)(chord * chord));
+                if (r > maxSmall) maxSmall = r;
+            }
+            var largeZones = new[]
+            {
+                new BlockedZone(SphereMath.LatLon(0, 90), 20.0),
+                new BlockedZone(SphereMath.LatLon(-40, 250), 18.0),
+            };
+            zones.AddRange(largeZones);
+
+            const double grid = 1.0;
+            var sw19 = System.Diagnostics.Stopwatch.StartNew();
+            var cands19 = SphereCoverSolver.BuildCandidates(grid, Array.Empty<SVec3>(), 1.5,
+                Array.Empty<SVec3>(), 1.5, zones.ToArray());
+            sw19.Stop();
+
+            // 暴力基准：与分桶路径同口径（弦长平方 <= 各自半径平方）
+            var expected = new List<SVec3>();
+            for (double lat = -90; lat <= 90 + 1e-9; lat += grid)
+                for (double lon = 0; lon < 360 - 1e-9; lon += grid)
+                {
+                    var v = SphereMath.LatLon(lat, lon);
+                    bool hit = false;
+                    for (int k = 0; k < smallDirs.Count; k++)
+                    {
+                        if (SVec3.DistanceSquared(smallDirs[k], v) <= smallChordSq[k]) { hit = true; break; }
+                    }
+                    if (!hit)
+                    {
+                        foreach (var z in largeZones)
+                        {
+                            double cos = Math.Cos(z.RadiusDeg * Math.PI / 180.0);
+                            if (SVec3.Dot(v, z.Dir) >= cos) { hit = true; break; }
+                        }
+                    }
+                    if (!hit) expected.Add(v);
+                }
+
+            bool sameCount = cands19.Length == expected.Count;
+            bool sameItems = sameCount;
+            if (sameCount)
+            {
+                for (int i = 0; i < cands19.Length; i++)
+                {
+                    if (SVec3.DistanceSquared(cands19[i], expected[i]) > 1e-12f) { sameItems = false; break; }
+                }
+            }
+            Console.WriteLine($"  [场景19] 分桶变半径禁区: 候选={cands19.Length} 预期={expected.Count} 耗时={sw19.ElapsedMilliseconds}ms");
+            Check("变半径禁区分桶_与暴力一致",
+                sameItems && sw19.ElapsedMilliseconds < 500,
+                $"same={sameItems} 候选={cands19.Length} 预期={expected.Count} 耗时={sw19.ElapsedMilliseconds}ms");
+        }
+
         Console.WriteLine(_fail == 0 ? "\n全部通过 ✅" : $"\n{_fail} 个失败 ❌");
         Environment.Exit(_fail == 0 ? 0 : 1);
     }

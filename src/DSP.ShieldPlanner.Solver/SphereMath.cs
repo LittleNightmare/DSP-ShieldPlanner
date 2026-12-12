@@ -198,6 +198,50 @@ public sealed class SphereBucketIndex
         return result;
     }
 
+    /// <summary>零分配存在性查询：中心点角距离 &lt;= radiusDeg 内是否有任一点。</summary>
+    public bool AnyHit(SVec3 center, double radiusDeg)
+    {
+        float r = SphereMath.ChordOf(radiusDeg);
+        float cell = 2.0f / _n;
+        float diag = cell * 1.7320508f;
+        int x0 = BucketOf(center.X - r - diag), x1 = BucketOf(center.X + r + diag);
+        int y0 = BucketOf(center.Y - r - diag), y1 = BucketOf(center.Y + r + diag);
+        int z0 = BucketOf(center.Z - r - diag), z1 = BucketOf(center.Z + r + diag);
+        float r2 = r * r;
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                for (int z = z0; z <= z1; z++)
+                {
+                    var bin = _bins[x, y, z];
+                    if (bin == null) continue;
+                    foreach (int idx in bin)
+                        if (SVec3.DistanceSquared(_points[idx], center) <= r2) return true;
+                }
+        return false;
+    }
+
+    /// <summary>零分配变半径禁区查询：按最大半径定桶范围，逐点用各自半径平方判定（提前退出）。
+    /// zoneChordSq 与构造索引时的 _points 下标一一对应。</summary>
+    public bool AnyZoneHit(SVec3 center, double maxRadiusDeg, float[] zoneChordSq)
+    {
+        float r = SphereMath.ChordOf(maxRadiusDeg);
+        float cell = 2.0f / _n;
+        float diag = cell * 1.7320508f;
+        int x0 = BucketOf(center.X - r - diag), x1 = BucketOf(center.X + r + diag);
+        int y0 = BucketOf(center.Y - r - diag), y1 = BucketOf(center.Y + r + diag);
+        int z0 = BucketOf(center.Z - r - diag), z1 = BucketOf(center.Z + r + diag);
+        for (int x = x0; x <= x1; x++)
+            for (int y = y0; y <= y1; y++)
+                for (int z = z0; z <= z1; z++)
+                {
+                    var bin = _bins[x, y, z];
+                    if (bin == null) continue;
+                    foreach (int idx in bin)
+                        if (SVec3.DistanceSquared(_points[idx], center) <= zoneChordSq[idx]) return true;
+                }
+        return false;
+    }
+
     /// <summary>零分配变体：结果追加到调用方提供的列表（调用方负责 Clear/复用）。
     /// 高频场景（如为每个候选点查覆盖采样）必须用本方法，避免海量临时 List 引发 GC/OOM。</summary>
     public void QueryInto(SVec3 center, double radiusDeg, List<int> result)

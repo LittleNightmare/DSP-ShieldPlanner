@@ -122,9 +122,12 @@ RecalculateCursorPos` 反编译确认，非 mod bug：
 - [ ] 矿脉禁点（veinPool）实测验证（代码已支持，未测）
 - [ ] 半透明防降落档（α=52°/7 盾）在 400m+ 星球的实测定标
 - [ ] 满盾 α 按星球半径动态计算（ComputeFullAlpha 已有）的跨星球验证
-- [ ] 玩家建筑统一走 `planet.physics` 真实碰撞体（`colChunks` 600 块空间分桶 O(1) 查询 + `ColliderData` 精确包围盒）：解决星际物流塔/射线接收站等大建筑在低缓冲下重叠、传送带过宽的问题，并将「建筑避让缓冲」升级为纯粹额外留白（下限可放开至 `0.0°`）
-- [ ] 「代拍」精细邻域微调与优先避水：借助 O(1) 碰撞查询在 `0.15°~0.6°` 精细格点内微调（减少粗环跳跃扯出护盾缺口），并在极小范围内优先落陆地减少手动补地基
+- [x] 玩家建筑统一走 `planet.physics` 真实碰撞体（`colChunks` 600 块空间分桶 O(1) 查询 + `ColliderData` 精确包围盒）：解决星际物流塔/射线接收站等大建筑在低缓冲下重叠、传送带过宽的问题，并将「建筑避让缓冲」升级为纯粹额外留白（下限已放开至 `0.0°`）
+      完成：`FactoryScanner.ScanBuildingColliders` 按建造碰撞体生成变半径禁区（Box 直立建筑取箱体自身水平轴、Capsule 取切平面投影、Sphere 单点；无碰撞体回退圆半径），`PrebuildPlacer.IsClearForShield` 复现 `NearColliderLogic` 17 点切平面采样走 `colChunks` O(1) 查询；面板「建筑避让缓冲」下限改为 `0.0°`、默认 `0.5°`。
+- [ ] 「代拍」精细邻域微调：借助 O(1) 碰撞查询在 `0.15°~0.6°` 精细格点内微调（减少粗环跳跃扯出护盾缺口）。避水需求已由用户确认不需要，本项不再包含优先落水/陆地逻辑。
 - [ ] 「计划 / 蓝图」模式提前碰撞与落水预检提示
+- [x] 手动种植的装饰植被避让（游戏 `0.10.35` 新增植被移植/造景）：在 `FactoryScanner` 与 `PrebuildPlacer` 中提供可选过滤，基于 `VegeData` 新增字段（`planterModelId` / `stateFlags`，实现前先反编译核对判定口径）识别玩家手动摆放的装饰植被并按禁点/禁区避让，避免代拍护盾清除造景
+      完成：反编译确认口径为 `id>0 && protoId>0 && protoId<9999 && !original`（`stateFlags & 0x80` 为天然野生）；植被碰撞体在 `colChunks` 中为 `EObjectType.Vegetable` 且 `isForBuild==false`，已纳入规划禁区（`ScanPlantedVeges`）与代拍碰撞检查，面板新增「避开装饰植被」开关（默认开）。
 
 ## v0.6 修复与定案（2026-11-27）
 

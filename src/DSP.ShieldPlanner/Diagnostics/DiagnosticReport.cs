@@ -351,7 +351,7 @@ internal static class DiagnosticReportBuilder
         sb.AppendLine("# DSP ShieldPlanner 诊断摘要");
         sb.AppendLine($"- 环境：`{DateTime.Now:yyyy-MM-dd HH:mm:ss}` | Mod `v{PluginInfo.PLUGIN_VERSION}` | 游戏 `{GameConfig.gameVersion}.{GameConfig.gameVersion.Build}`");
         sb.AppendLine($"- 星球：`{planet.displayName}` (id={planet.id}, `{planet.type}`, R=`{planet.realRadius:F1}m`, scale=`{planet.scale:F3}`, 含水=`{(planet.waterItemId != 0 ? "是" : "否")}`, 网格=`{(ctx.HasGameMesh ? ctx.RawMeshCount.ToString(CultureInfo.InvariantCulture) : "2617(回退)")}`)");
-        sb.AppendLine($"- 配置：`{(fullMode ? "满盾" : "防降落")}` | α=`{(PluginConfig.AlphaAuto.Value ? $"自动({effectiveAlpha:F2}°)" : $"手动({effectiveAlpha:F2}°)")}` | 建筑缓冲=`{PluginConfig.BlockInflateDeg.Value:F1}°` | 矿脉=`{(PluginConfig.BlockVeins.Value ? $"{PluginConfig.VeinInflateDeg.Value:F1}°" : "关")}` | 网格=`{PluginConfig.GridDeg.Value:F2}°`");
+        sb.AppendLine($"- 配置：`{(fullMode ? "满盾" : "防降落")}` | α=`{(PluginConfig.AlphaAuto.Value ? $"自动({effectiveAlpha:F2}°)" : $"手动({effectiveAlpha:F2}°)")}` | 建筑缓冲=`{PluginConfig.BlockInflateDeg.Value:F1}°` | 矿脉=`{(PluginConfig.BlockVeins.Value ? $"{PluginConfig.VeinInflateDeg.Value:F1}°" : "关")}` | 装饰植被=`{(PluginConfig.BlockPlantedVege.Value ? "避让" : "关")}` | 网格=`{PluginConfig.GridDeg.Value:F2}°`");
         sb.AppendLine();
 
         sb.AppendLine("## 实测 vs Shader 仿真");

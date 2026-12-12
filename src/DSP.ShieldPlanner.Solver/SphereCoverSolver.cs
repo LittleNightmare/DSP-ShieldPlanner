@@ -414,51 +414,62 @@ public static class SphereCoverSolver
     {
         var list = new List<SVec3>();
         // 禁点分桶：O(候选×禁点) → O(候选)，传送带密集星球（几十万禁点）不卡。
-        // 命中判定走 QueryInto + 复用 scratch（每候选两次桶查询，零分配——与 Solve 掩码构建同口径）
+        // 命中判定走 AnyHit / AnyZoneHit（零分配 + 命中即退出）。
         SphereBucketIndex? bIdx = blocked.Length > 0 ? new SphereBucketIndex(blocked, 16) : null;
         SphereBucketIndex? vIdx = veinBlocked.Length > 0 ? new SphereBucketIndex(veinBlocked, 16) : null;
-        double[]? extraCos = null;
+
+        // 变半径禁区拆分：中小半径（玩家建筑/预建造/装饰植被/黑雾建筑碰撞体）走分桶 O(1) 提前退出；
+        // 大半径（黑雾基地核心/引怪圈/炮塔射程）数量极少，保留线性判定。
+        const double SmallZoneMaxDeg = 12.0;
+        SVec3[]? smallDirs = null;
+        float[]? smallChordSq = null;
+        double maxSmallDeg = 0.0;
+        var largeDirs = new List<SVec3>();
+        var largeCos = new List<double>();
         if (extraZones != null && extraZones.Length > 0)
         {
-            extraCos = new double[extraZones.Length];
+            var sd = new List<SVec3>(extraZones.Length);
+            var sc = new List<float>(extraZones.Length);
             for (int k = 0; k < extraZones.Length; k++)
             {
                 double r = Math.Min(180.0, Math.Max(0.0, extraZones[k].RadiusDeg));
-                extraCos[k] = Math.Cos(r * Math.PI / 180.0);
+                if (r <= 0.0) continue;
+                if (r <= SmallZoneMaxDeg)
+                {
+                    sd.Add(extraZones[k].Dir);
+                    double chord = SphereMath.ChordOf(r);
+                    sc.Add((float)(chord * chord));
+                    if (r > maxSmallDeg) maxSmallDeg = r;
+                }
+                else
+                {
+                    largeDirs.Add(extraZones[k].Dir);
+                    largeCos.Add(Math.Cos(r * Math.PI / 180.0));
+                }
+            }
+            if (sd.Count > 0)
+            {
+                smallDirs = sd.ToArray();
+                smallChordSq = sc.ToArray();
             }
         }
-        var scratch = new List<int>();
+        SphereBucketIndex? smallIdx = smallDirs != null ? new SphereBucketIndex(smallDirs, 16) : null;
+
         for (double lat = -90; lat <= 90 + 1e-9; lat += gridDeg)
         {
             ct.ThrowIfCancellationRequested();
             for (double lon = 0; lon < 360 - 1e-9; lon += gridDeg)
             {
                 var v = SphereMath.LatLon(lat, lon);
-                if (bIdx != null)
+                if (bIdx != null && bIdx.AnyHit(v, inflateDeg)) continue;
+                if (vIdx != null && vIdx.AnyHit(v, veinInflateDeg)) continue;
+                if (smallIdx != null && smallIdx.AnyZoneHit(v, maxSmallDeg, smallChordSq!)) continue;
+                bool hitLarge = false;
+                for (int k = 0; k < largeDirs.Count; k++)
                 {
-                    scratch.Clear();
-                    bIdx.QueryInto(v, inflateDeg, scratch);
-                    if (scratch.Count > 0) continue;
+                    if (SVec3.Dot(v, largeDirs[k]) >= largeCos[k]) { hitLarge = true; break; }
                 }
-                if (vIdx != null)
-                {
-                    scratch.Clear();
-                    vIdx.QueryInto(v, veinInflateDeg, scratch);
-                    if (scratch.Count > 0) continue;
-                }
-                if (extraZones != null && extraCos != null)
-                {
-                    bool hit = false;
-                    for (int k = 0; k < extraZones.Length; k++)
-                    {
-                        if (extraZones[k].RadiusDeg > 0 && SVec3.Dot(v, extraZones[k].Dir) >= extraCos[k])
-                        {
-                            hit = true;
-                            break;
-                        }
-                    }
-                    if (hit) continue;
-                }
+                if (hitLarge) continue;
                 list.Add(v);
             }
         }

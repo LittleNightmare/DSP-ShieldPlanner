@@ -25,6 +25,8 @@ public static class PluginConfig
     public static ConfigEntry<float> VeinInflateDeg = null!;
     /// <summary>禁点膨胀（度）。</summary>
     public static ConfigEntry<float> BlockInflateDeg = null!;
+    /// <summary>是否避让手动种植的装饰植被。</summary>
+    public static ConfigEntry<bool> BlockPlantedVege = null!;
     /// <summary>候选网格间隔（度，仅高级 cfg 调整，不在面板暴露）。</summary>
     public static ConfigEntry<float> GridDeg = null!;
     /// <summary>黑雾避让模式。</summary>
@@ -54,7 +56,8 @@ public static class PluginConfig
 
         BlockVeins = config.Bind("Block", "BlockVeins", true, "矿脉当禁点（默认开启：护盾不压矿脉，矿簇留待开采）");
         VeinInflateDeg = config.Bind("Block", "VeinInflateDeg", 1.5f, "矿脉禁点膨胀（度，有效范围 0.5°~5.0°）；矿簇由密集节点组成，膨胀圈互相叠成区域，1.5° 与建筑一致即可");
-        BlockInflateDeg = config.Bind("Block", "BlockInflateDeg", 1.5f, "禁点膨胀（度，有效范围 0.5°~4.0°）");
+        BlockInflateDeg = config.Bind("Block", "BlockInflateDeg", 0.5f, "建筑额外留白（度，有效范围 0.0°~4.0°；已基于真实碰撞体精确避让，0.0° 即贴边不重叠）");
+        BlockPlantedVege = config.Bind("Block", "BlockPlantedVege", true, "避开手动种植的装饰植被（默认开启：保护 0.10.35 造景植被，天然野生植被仍可覆盖）");
         GridDeg = config.Bind("Block", "GridDeg", 1.0f, "候选网格间隔（度，仅高级 cfg 调整，建议保持 1.0°）");
         DarkFogMode = config.Bind("Block", "DarkFogMode", DarkFogAvoidMode.Buildings,
             "黑雾避让模式：Ignore=无视，CoreOnly=仅避核心/地热坑，Buildings=避开黑雾建筑（默认），AggroRange=避开引怪/射程范围");

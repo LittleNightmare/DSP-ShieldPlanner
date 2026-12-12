@@ -163,7 +163,7 @@ public static class ShieldPlannerUI
 public class ShieldPlannerWindow : ManualBehaviour
 {
     private const float WinWidth = 620f;
-    private const float WinHeight = 662f;
+    private const float WinHeight = 694f;
     private const float PadX = 28f;
     private const float ContentWidth = WinWidth - PadX * 2f;   // 564f
     private const float LabelWidth = 176f;
@@ -176,7 +176,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
     private UIButton _diagBtn = null!, _copySummaryBtn = null!, _exportBundleBtn = null!;
     private UIButton[] _dfModeBtns = null!;
-    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _debugCb = null!;
+    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _plantedVegeCb = null!, _debugCb = null!;
     private MySlider _alphaSlider = null!, _blockInflateSlider = null!, _veinInflateSlider = null!, _dfMarginSlider = null!;
     private int _lastEstKB = -2;
 
@@ -327,12 +327,14 @@ public class ShieldPlannerWindow : ManualBehaviour
         var sec2 = UIUtil.AddText(PadX, 274f, root, "—— 避让设置 ——", 15, ContentWidth, 22f);
         sec2.color = new Color(0.68f, 0.85f, 1f, 0.92f);
         var blockLbl = UIUtil.AddText(PadX, 302f, root, "建筑避让缓冲", 15, LabelWidth, 28f);
-        _blockInflateSlider = MySlider.CreateSlider(SliderX, 306f, root, 1.5f, 0.5f, 4f, "F1", SliderWidth, false, "°", 90f, blockLbl);
+        _blockInflateSlider = MySlider.CreateSlider(SliderX, 306f, root, 0.5f, 0.0f, 4f, "F1", SliderWidth, false, "°", 90f, blockLbl);
         _veinsCb = MyCheckBox.CreateCheckBox(PadX, 338f, root, "避开矿脉（不把护盾压在矿簇上）", 15);
         var veinLbl = UIUtil.AddText(PadX, 370f, root, "矿脉避让缓冲", 15, LabelWidth, 28f);
         _veinInflateSlider = MySlider.CreateSlider(SliderX, 374f, root, 1.5f, 0.5f, 5f, "F1", SliderWidth, false, "°", 90f, veinLbl);
 
-        UIUtil.AddText(PadX, 406f, root, "黑雾避让", 15, LabelWidth, 26f);
+        _plantedVegeCb = MyCheckBox.CreateCheckBox(PadX, 404f, root, "避开装饰植被（保护手动种植造景，野生植被不避）", 15);
+
+        UIUtil.AddText(PadX, 438f, root, "黑雾避让", 15, LabelWidth, 26f);
         var dfLabels = new[] { "无视", "仅地热坑", "黑雾建筑", "引怪范围" };
         var dfModes = new[]
         {
@@ -353,39 +355,39 @@ public class ShieldPlannerWindow : ManualBehaviour
         {
             var mode = dfModes[i];
             float bx = SliderX + i * 92f;   // 4 × 86 + 3 × 6 = 362（212..574）
-            _dfModeBtns[i] = UIUtil.AddButton(bx, 406f, 86f, root, dfLabels[i], 13, () =>
+            _dfModeBtns[i] = UIUtil.AddButton(bx, 438f, 86f, root, dfLabels[i], 13, () =>
             {
                 PluginConfig.DarkFogMode.Value = mode;
                 UpdateDarkFogUI();
             }, 26f, dfTips[i].Item1, dfTips[i].Item2);
         }
-        _darkFogHint = UIUtil.AddText(PadX, 436f, root, "", 13, ContentWidth, 22f, TextAnchor.UpperLeft);
+        _darkFogHint = UIUtil.AddText(PadX, 468f, root, "", 13, ContentWidth, 22f, TextAnchor.UpperLeft);
         _darkFogHint.color = new Color(0.75f, 0.78f, 0.82f, 0.85f);
 
-        var dfMarginLbl = UIUtil.AddText(PadX, 462f, root, "引怪安全余量", 15, LabelWidth, 28f);
-        _dfMarginSlider = MySlider.CreateSlider(SliderX, 466f, root, 8f, 0f, 40f, "F0", SliderWidth, false, "m", 90f, dfMarginLbl);
+        var dfMarginLbl = UIUtil.AddText(PadX, 494f, root, "引怪安全余量", 15, LabelWidth, 28f);
+        _dfMarginSlider = MySlider.CreateSlider(SliderX, 498f, root, 8f, 0f, 40f, "F0", SliderWidth, false, "m", 90f, dfMarginLbl);
 
         // —— 主动作按钮（3 × 180 + 2 × 12 = 564，右端精确落 592）——
-        _planBtn = UIUtil.AddButton(PadX, 520f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
+        _planBtn = UIUtil.AddButton(PadX, 552f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
-        _placeBtn = UIUtil.AddButton(220f, 520f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
+        _placeBtn = UIUtil.AddButton(220f, 552f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
             "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。");
-        _blueprintBtn = UIUtil.AddButton(412f, 520f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
+        _blueprintBtn = UIUtil.AddButton(412f, 552f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
 
         // —— 辅助诊断与排障导出（独立降权行）——
-        _diagBtn = UIUtil.AddButton(PadX, 564f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
+        _diagBtn = UIUtil.AddButton(PadX, 596f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
             "轻量实测诊断", "仅读取当前星球官方覆盖率、充能阶段与塔数摘要并显示在状态栏/日志；不修改剪贴板，不写入文件。");
-        _debugCb = MyCheckBox.CreateCheckBox(120f, 565f, root, "调试记录", 14);
-        _copySummaryBtn = UIUtil.AddButton(224f, 564f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
+        _debugCb = MyCheckBox.CreateCheckBox(120f, 597f, root, "调试记录", 14);
+        _copySummaryBtn = UIUtil.AddButton(224f, 596f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
             "复制紧凑排障摘要（会覆盖剪贴板）",
             "注意：点击后会直接覆盖系统剪贴板！生成约 1.5~3 KB 的紧凑 Markdown 报告，可直接 Ctrl+V 贴入 GitHub Issue；不写入磁盘文件。需先勾选「调试记录」。");
-        _exportBundleBtn = UIUtil.AddButton(412f, 564f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
+        _exportBundleBtn = UIUtil.AddButton(412f, 596f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
             "导出完整复现包 (.zip，不改剪贴板)",
             "仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。");
 
         // —— 底部说明（限定在 ContentWidth 内自动换行）——
-        var footer = UIUtil.AddText(PadX, 602f, root,
+        var footer = UIUtil.AddText(PadX, 634f, root,
             "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。",
             13, ContentWidth, 44f, TextAnchor.UpperLeft);
         footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
@@ -404,6 +406,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _veinsCb.Checked = PluginConfig.BlockVeins.Value;
         _veinInflateSlider.Value = PluginConfig.VeinInflateDeg.Value;
         _dfMarginSlider.Value = PluginConfig.DarkFogAggroMarginM.Value;
+        _plantedVegeCb.Checked = PluginConfig.BlockPlantedVege.Value;
         _debugCb.Checked = PluginConfig.DebugRecord.Value;
 
         _fullCb.OnClicked += () =>
@@ -430,11 +433,14 @@ public class ShieldPlannerWindow : ManualBehaviour
         {
             PluginConfig.BlockVeins.Value = _veinsCb.Checked;
             _veinInflateSlider.SetEnable(_veinsCb.Checked);
-        };
-        _veinInflateSlider.slider.onValueChanged.AddListener(_ =>
+        };        _veinInflateSlider.slider.onValueChanged.AddListener(_ =>
         {
             PluginConfig.VeinInflateDeg.Value = _veinInflateSlider.Value;
         });
+        _plantedVegeCb.OnClicked += () =>
+        {
+            PluginConfig.BlockPlantedVege.Value = _plantedVegeCb.Checked;
+        };
         _dfMarginSlider.slider.onValueChanged.AddListener(_ =>
         {
             PluginConfig.DarkFogAggroMarginM.Value = _dfMarginSlider.Value;

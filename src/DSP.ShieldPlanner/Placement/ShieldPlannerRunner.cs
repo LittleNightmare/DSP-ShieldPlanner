@@ -26,6 +26,8 @@ public sealed class PlannerOptions
     public DarkFogAvoidMode DarkFogMode = DarkFogAvoidMode.Buildings;
     /// <summary>引怪模式额外安全余量（米）。</summary>
     public double DarkFogAggroMarginM = 8.0;
+    /// <summary>是否避让手动种植的装饰植被（0.10.35 植被移植/造景）。</summary>
+    public bool BlockPlantedVege = true;
 }
 
 /// <summary>求解输出结果（用于主线程落地与面板/横幅展示）。</summary>
@@ -53,7 +55,10 @@ public sealed class PlanSnapshot
 {
     public SVec3[] Blocked = System.Array.Empty<SVec3>();   // 禁点（单位向量）：建筑 + 已有盾
     public SVec3[] VeinBlocked = System.Array.Empty<SVec3>();  // 禁点（单位向量）：矿脉（独立膨胀）
-    public BlockedZone[] DarkFogZones = System.Array.Empty<BlockedZone>(); // 变半径禁区：黑雾核心/地热坑/引怪圈
+    public BlockedZone[] BlockedZones = System.Array.Empty<BlockedZone>(); // 统一变半径禁区：玩家建筑/预建造/已有盾 + 装饰植被 + 黑雾建筑碰撞体 + 黑雾特种圈
+    public bool HasDarkFogZones;                                     // 是否存在黑雾特种禁区（用于提示文案）
+    public bool BlockPlantedVege = true;
+    public SVec3[] PlantedVegeNoColliderPositions = System.Array.Empty<SVec3>(); // 无碰撞体装饰植被世界坐标（代拍兜底）
     public SVec3[] InitialShields = System.Array.Empty<SVec3>();  // 已有护盾（单位向量，作为初始覆盖源）
     public SVec3[] MeshVerts = System.Array.Empty<SVec3>();      // 游戏物理网格判定点（Solver Z-up 单位向量）
     public float PlanetRadius = 200f;
@@ -65,7 +70,6 @@ public sealed class PlanSnapshot
     public double VeinInflateDeg;
     public DarkFogAvoidMode DarkFogMode = DarkFogAvoidMode.Buildings;
     public float DarkFogAggroMarginM = 8f;
-
     // 诊断信息
     public double GlobeFillRatio;
     public double? EstimatedAlpha;
@@ -108,24 +112,23 @@ public static class ShieldPlannerRunner
             return null;
         }
 
-        // ⚠️ 防御性 clamp：对齐面板下限 0.5°（同时拦截异常旧 cfg 值）。
-        double blockInflate = System.Math.Max(0.5, System.Math.Min(10.0, opt.BlockInflateDeg));
+        // ⚠️ 防御性 clamp：建筑额外留白下限 0.0°（真实碰撞体已精确避让，0° 即贴边不重叠）。
+        double blockInflate = System.Math.Max(0.0, System.Math.Min(10.0, opt.BlockInflateDeg));
         double veinInflate = System.Math.Max(0.5, System.Math.Min(10.0, opt.VeinInflateDeg));
         double gridDeg = System.Math.Max(0.5, System.Math.Min(2.0, opt.GridDeg));
         double darkFogMargin = System.Math.Max(0.0, System.Math.Min(40.0, opt.DarkFogAggroMarginM));
 
-        // 禁点：全部建筑（排除已有护盾）+ 可选矿脉 + 黑雾建筑 + 已有护盾（位置并入，防止重复放置）。
-        var buildings = FactoryScanner.ScanBuildings(factory, 1, new HashSet<int> { ShieldProtoId });
+        // 禁区：玩家建筑/预建造/已有盾 + 可选矿脉 + 黑雾建筑碰撞体 + 黑雾特种圈 + 可选装饰植被。
+        var buildingScan = FactoryScanner.ScanBuildingColliders(factory, ShieldProtoId);
         var veins = opt.BlockVeins ? FactoryScanner.ScanVeins(factory) : new List<Vector3>();
         var existing = FactoryScanner.ScanExistingShields(factory, ShieldProtoId);
         var dfScan = FactoryScanner.ScanDarkFog(factory, opt.DarkFogMode, (float)darkFogMargin);
-        var blocked = new List<Vector3>(buildings.Count + existing.Count + dfScan.BuildingDirs.Count);
-        blocked.AddRange(buildings);
-        blocked.AddRange(dfScan.BuildingDirs);
-        blocked.AddRange(existing);
+        var vegeScan = opt.BlockPlantedVege ? FactoryScanner.ScanPlantedVeges(factory) : new VegeScanResult();
 
-        Plugin.Log.LogInfo($"[ShieldPlanner] 禁点合计 {blocked.Count + veins.Count} 个：建筑 {buildings.Count}（不含盾）" +
-                           $" + 黑雾建筑 {dfScan.Buildings} + 矿脉 {veins.Count}（膨胀 {veinInflate:F1}°） + 已有盾 {existing.Count}（膨胀 {blockInflate:F1}°）");
+        Plugin.Log.LogInfo($"[ShieldPlanner] 禁区：建筑 {buildingScan.BuildingCount}（无碰撞体回退 {buildingScan.ColliderFallbackCount}）" +
+                           $" + 已有盾 {buildingScan.ShieldCount} + 装饰植被 {vegeScan.Count}（{(opt.BlockPlantedVege ? "避让" : "不避让")}）" +
+                           $" + 黑雾建筑 {dfScan.Buildings} + 矿脉 {veins.Count}（膨胀 {veinInflate:F1}°）" +
+                           $" | 碰撞体禁区 {buildingScan.Zones.Count + vegeScan.Zones.Count + dfScan.BuildingColliderZones.Count} 个（额外留白 {blockInflate:F1}°）");
         if (opt.DarkFogMode != DarkFogAvoidMode.Ignore)
             Plugin.Log.LogInfo($"[ShieldPlanner] 黑雾避让（{opt.DarkFogMode}，余量 {darkFogMargin:F0}m）：" +
                                $"活跃基地 {dfScan.ActiveBases}，地热坑 {dfScan.Craters}，警戒/射程圈 {dfScan.AggroZones}，最大半径 {dfScan.MaxRadiusM:F1}m");
@@ -150,32 +153,56 @@ public static class ShieldPlannerRunner
             VeinInflateDeg = veinInflate,
             DarkFogMode = opt.DarkFogMode,
             DarkFogAggroMarginM = (float)darkFogMargin,
+            BlockPlantedVege = opt.BlockPlantedVege,
             PlanetRadius = planet.realRadius > 1f ? planet.realRadius : 200f,
             FieldK = fk > 0.01f ? fk : 2.1f,
             GlobeFillRatio = fill,
             EstimatedAlpha = estAlpha,
             EntityCursor = factory.entityCursor,
             PrebuildCursor = factory.prebuildCursor,
+            HasDarkFogZones = dfScan.Zones.Count > 0,
         };
-        var b = new SVec3[blocked.Count];
-        for (int i = 0; i < blocked.Count; i++)
-            b[i] = GameToSolver(blocked[i]);
-        snap.Blocked = b;
+        // Blocked 保持空：建筑/已有盾/黑雾建筑/装饰植被全部走精确碰撞体变半径禁区。
+        snap.Blocked = System.Array.Empty<SVec3>();
         var veinArr = new SVec3[veins.Count];
         for (int i = 0; i < veins.Count; i++)
             veinArr[i] = GameToSolver(veins[i]);
         snap.VeinBlocked = veinArr;
-        if (dfScan.Zones.Count > 0)
+
+        // 汇总变半径禁区：碰撞体禁区叠加建筑额外留白，黑雾特种圈保持精确米制半径。
+        int zoneCount = buildingScan.Zones.Count + vegeScan.Zones.Count +
+                        dfScan.BuildingColliderZones.Count + dfScan.Zones.Count;
+        if (zoneCount > 0)
         {
-            var zones = new BlockedZone[dfScan.Zones.Count];
-            for (int i = 0; i < dfScan.Zones.Count; i++)
+            var zones = new BlockedZone[zoneCount];
+            int zi = 0;
+            void AddMeterZones(List<(Vector3 Dir, float RadiusM)> src, double extraDeg)
             {
-                var z = dfScan.Zones[i];
-                zones[i] = new BlockedZone(GameToSolver(z.Dir),
-                    FactoryScanner.MetersToAngleDeg(z.RadiusM, snap.PlanetRadius));
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var z = src[i];
+                    double deg = FactoryScanner.MetersToAngleDeg(z.RadiusM, snap.PlanetRadius) + extraDeg;
+                    zones[zi++] = new BlockedZone(GameToSolver(z.Dir), System.Math.Max(0.0, deg));
+                }
             }
-            snap.DarkFogZones = zones;
+            AddMeterZones(buildingScan.Zones, blockInflate);
+            AddMeterZones(vegeScan.Zones, blockInflate);
+            AddMeterZones(dfScan.BuildingColliderZones, blockInflate);
+            AddMeterZones(dfScan.Zones, 0.0);
+            snap.BlockedZones = zones;
         }
+
+        if (vegeScan.NoColliderPositions.Count > 0)
+        {
+            var vp = new SVec3[vegeScan.NoColliderPositions.Count];
+            for (int i = 0; i < vp.Length; i++)
+            {
+                var p = vegeScan.NoColliderPositions[i];
+                vp[i] = new SVec3(p.x, p.y, p.z);   // 世界坐标（非方向），供代拍距离兜底
+            }
+            snap.PlantedVegeNoColliderPositions = vp;
+        }
+
         var ex = new SVec3[existing.Count];
         for (int i = 0; i < existing.Count; i++)
             ex[i] = GameToSolver(existing[i]);
@@ -218,9 +245,11 @@ public static class ShieldPlannerRunner
     /// 返回 prebuild id，全部失败返回负值。
     /// </summary>
     private static int PlaceWithFallback(PlanetFactory factory, PlanetData planet, UnityEngine.Vector3 snap,
-        DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM)
+        DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
+        bool avoidPlantedVege, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions)
     {
-        if (PrebuildPlacer.IsClearForShield(factory, snap, 2.6f, darkFogMode, darkFogAggroMarginM))
+        if (PrebuildPlacer.IsClearForShield(factory, snap, 2.6f, darkFogMode, darkFogAggroMarginM,
+                avoidPlantedVege, plantedVegeNoColliderPositions))
         {
             int pid = PrebuildPlacer.PlaceShield(factory, snap);
             if (pid > 0) return pid;
@@ -236,14 +265,14 @@ public static class ShieldPlannerRunner
                 double latOff = stepDeg;
                 var cand = SphereMath.LatLonDir(latOff, lonOff, sdir);   // 沿环试探
                 var gridPos = GridSnapper.SnapFromDir(planet, new UnityEngine.Vector3(cand.X, cand.Y, cand.Z));
-                if (!PrebuildPlacer.IsClearForShield(factory, gridPos, 2.6f, darkFogMode, darkFogAggroMarginM)) continue;
+                if (!PrebuildPlacer.IsClearForShield(factory, gridPos, 2.6f, darkFogMode, darkFogAggroMarginM,
+                        avoidPlantedVege, plantedVegeNoColliderPositions)) continue;
                 int pid = PrebuildPlacer.PlaceShield(factory, gridPos);
                 if (pid > 0) return pid;
             }
         }
         return -1;
     }
-
     /// <summary>后台线程：纯算法求解 + 精确 ComputeShader 仿真补洞与剪枝（不触碰任何 Unity API）。</summary>
     public static PlanOutcome Compute(PlanSnapshot snap, CancellationToken ct = default)
     {
@@ -258,12 +287,12 @@ public static class ShieldPlannerRunner
         }
         ct.ThrowIfCancellationRequested();
         var candidates = SphereCoverSolver.BuildCandidates(snap.GridDeg, snap.Blocked, snap.BlockInflateDeg,
-            snap.VeinBlocked, snap.VeinInflateDeg, snap.DarkFogZones, ct);
+            snap.VeinBlocked, snap.VeinInflateDeg, snap.BlockedZones, ct);
         Plugin.Log.LogInfo($"[ShieldPlanner] α={snap.Alpha:F1}° 候选 {candidates.Length} 个（判定采样 {samples.Length} 点，含游戏网格顶点 {snap.MeshVerts.Length}），后台求解中…");
 
         if (candidates.Length == 0)
         {
-            string dfTip = snap.DarkFogZones.Length > 0 ? "/黑雾避让" : "";
+            string dfTip = snap.HasDarkFogZones ? "/黑雾避让" : "";
             Plugin.Log.LogWarning($"[ShieldPlanner] 无可用候选放置点（请调小建筑/矿脉{dfTip}缓冲后重试）");
             return new PlanOutcome
             {
@@ -373,7 +402,8 @@ public static class ShieldPlannerRunner
 
     /// <summary>主线程：求解器 Z-up 方向转回游戏 Y-up → 吸附到游戏格点 + 日志 + 可选放置。</summary>
     public static void Finalize(PlanetData planet, List<SVec3> dirs, bool place, out int ok, out int fail, out int waterCount,
-        DarkFogAvoidMode darkFogMode = DarkFogAvoidMode.Ignore, float darkFogAggroMarginM = 8f)
+        DarkFogAvoidMode darkFogMode = DarkFogAvoidMode.Ignore, float darkFogAggroMarginM = 8f,
+        bool avoidPlantedVege = false, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions = null)
     {
         var factory = planet.factory;
         ok = 0;
@@ -386,7 +416,8 @@ public static class ShieldPlannerRunner
             var (lat, lon) = GridSnapper.ToLatLon(snap);
             if (place)
             {
-                int pid = PlaceWithFallback(factory, planet, snap, darkFogMode, darkFogAggroMarginM);
+                int pid = PlaceWithFallback(factory, planet, snap, darkFogMode, darkFogAggroMarginM,
+                    avoidPlantedVege, plantedVegeNoColliderPositions);
                 if (pid > 0)
                 {
                     ok++;
