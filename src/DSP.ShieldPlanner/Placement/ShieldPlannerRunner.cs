@@ -79,6 +79,20 @@ public sealed class PlanSnapshot
     public int PrebuildCursor;
 }
 
+/// <summary>代拍落地汇总（含自动铺地基统计）。</summary>
+public struct PlacementReport
+{
+    public int Ok;
+    public int Fail;
+    /// <summary>最终仍未铺上地基的水面/低地护盾座数（需玩家手动补）。</summary>
+    public int WaterCount;
+    public int PavedSites;
+    public int FoundationsUsed;
+    public long NetSandDelta;
+    public bool InsufficientFoundation;
+    public bool InsufficientSand;
+}
+
 /// <summary>
 /// 主流程：主线程快照 → 后台线程求解 → 主线程落地（吸附/放置）。
 /// </summary>
@@ -398,6 +412,128 @@ public static class ShieldPlannerRunner
         for (int i = 0; i < initialGame.Length; i++) all[i] = initialGame[i];
         for (int i = 0; i < chosenGame.Count; i++) all[initialGame.Length + i] = chosenGame[i];
         return all;
+    }
+
+    /// <summary>
+    /// 第一阶段：把求解方向解析为最终可放置格点（就近螺旋避让 + 同批互不重叠）。
+    /// 返回的落点列表与 dirs 一一对应（失败的方向不进入结果，计入 failCount）。
+    /// </summary>
+    public static List<Vector3> ResolvePlacementPositions(PlanetFactory factory, PlanetData planet,
+        List<SVec3> dirs, DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
+        bool avoidPlantedVege, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions,
+        out int failCount)
+    {
+        var resolved = new List<Vector3>(dirs.Count);
+        failCount = 0;
+        for (int i = 0; i < dirs.Count; i++)
+        {
+            var gameDir = SolverToGame(dirs[i]);
+            var snap = GridSnapper.SnapFromDir(planet, gameDir);
+            var (lat, lon) = GridSnapper.ToLatLon(snap);
+            if (TryResolvePosition(factory, planet, snap, resolved, darkFogMode, darkFogAggroMarginM,
+                    avoidPlantedVege, plantedVegeNoColliderPositions, out var chosen))
+            {
+                resolved.Add(chosen);
+            }
+            else
+            {
+                failCount++;
+                Plugin.Log.LogWarning($"  [{i + 1}] 放置失败（含就近搜索）({lat:F2}°, {lon:F2}°)");
+            }
+        }
+        return resolved;
+    }
+
+    /// <summary>单点解析：原点不可用则按角距递增的 12 方位环搜索，并避开同批已选落点。</summary>
+    private static bool TryResolvePosition(PlanetFactory factory, PlanetData planet, Vector3 snap,
+        List<Vector3> taken, DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
+        bool avoidPlantedVege, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions,
+        out Vector3 chosen)
+    {
+        chosen = snap;
+        const float MinGapM = 2.6f;
+        float gapSq = MinGapM * MinGapM;
+
+        bool Free(Vector3 p)
+        {
+            for (int t = 0; t < taken.Count; t++)
+                if ((taken[t] - p).sqrMagnitude < gapSq) return false;
+            return PrebuildPlacer.IsClearForShield(factory, p, MinGapM, darkFogMode, darkFogAggroMarginM,
+                avoidPlantedVege, plantedVegeNoColliderPositions);
+        }
+
+        if (Free(snap)) return true;
+
+        var dir = snap.normalized;
+        var sdir = new SVec3(dir.x, dir.y, dir.z);
+        for (int ring = 1; ring <= 4; ring++)
+        {
+            double stepDeg = 0.5 * ring;
+            for (int k = 1; k <= 12; k++)
+            {
+                double lonOff = 360.0 * k / 12.0;
+                var cand = SphereMath.LatLonDir(stepDeg, lonOff, sdir);
+                var gridPos = GridSnapper.SnapFromDir(planet, new Vector3(cand.X, cand.Y, cand.Z));
+                if (!Free(gridPos)) continue;
+                chosen = gridPos;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 第二阶段：铺地基（可选）并放置预建造。
+    /// 地基在放置前统一铺设，使水面/低地上的护盾底座能正常落地。
+    /// </summary>
+    public static PlacementReport ExecuteResolvedPlacement(PlanetData planet, List<Vector3> resolvedPositions,
+        int resolveFailCount, bool autoFoundation, FoundationEstimate? estimate, bool avoidPlantedVege)
+    {
+        var report = new PlacementReport { Fail = resolveFailCount };
+        var factory = planet.factory;
+        if (factory == null) return report;
+
+        var player = GameMain.mainPlayer;
+        if (autoFoundation && estimate != null && estimate.TotalSitesNeedingFoundation > 0 && player != null)
+        {
+            var applied = FoundationPaver.Apply(planet, factory, player, estimate, avoidPlantedVege);
+            report.PavedSites = applied.PavedSites;
+            report.FoundationsUsed = applied.FoundationsUsed;
+            report.NetSandDelta = applied.NetSandDelta;
+            report.InsufficientFoundation = applied.InsufficientFoundation;
+            report.InsufficientSand = applied.InsufficientSand;
+            report.WaterCount = applied.UnpavedWaterSites;
+        }
+
+        for (int i = 0; i < resolvedPositions.Count; i++)
+        {
+            var pos = resolvedPositions[i];
+            int pid = PrebuildPlacer.PlaceShield(factory, pos);
+            if (pid > 0)
+            {
+                report.Ok++;
+                if (!autoFoundation && PrebuildPlacer.NeedsFoundation(planet, pos))
+                    report.WaterCount++;
+            }
+            else
+            {
+                report.Fail++;
+                var (lat, lon) = GridSnapper.ToLatLon(pos);
+                Plugin.Log.LogWarning($"  [{i + 1}] 预建造添加失败 ({lat:F2}°, {lon:F2}°)");
+            }
+        }
+
+        double fill = ShieldInfo.GetGlobeFillRatio(ShieldInfo.GetATField());
+        double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(ShieldInfo.GetATField());
+        string foundationTip = report.PavedSites > 0
+            ? $" | 已自动铺地基 {report.PavedSites} 处（耗地基 {report.FoundationsUsed}" +
+              (report.NetSandDelta != 0 ? $"，沙土 {report.NetSandDelta:+#;-#;0}" : "") + "）"
+            : "";
+        string waterTip = report.WaterCount > 0 ? $" | 其中 {report.WaterCount} 处位于水面/低地需手动补地基" : "";
+        Plugin.Log.LogInfo($"[ShieldPlanner] 代拍完成：成功 {report.Ok}，失败 {report.Fail}" +
+                           $"{foundationTip}{waterTip} | 当前游戏防降落覆盖 {cov * 100:F2}% / 球壳完整度(满盾) {fill * 100:F2}%" +
+                           "（新塔建造充能后点「诊断」看最终）");
+        return report;
     }
 
     /// <summary>主线程：求解器 Z-up 方向转回游戏 Y-up → 吸附到游戏格点 + 日志 + 可选放置。</summary>

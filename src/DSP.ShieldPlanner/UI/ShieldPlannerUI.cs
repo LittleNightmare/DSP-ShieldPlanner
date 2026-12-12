@@ -163,7 +163,7 @@ public static class ShieldPlannerUI
 public class ShieldPlannerWindow : ManualBehaviour
 {
     private const float WinWidth = 620f;
-    private const float WinHeight = 694f;
+    private const float WinHeight = 724f;
     private const float PadX = 28f;
     private const float ContentWidth = WinWidth - PadX * 2f;   // 564f
     private const float LabelWidth = 176f;
@@ -176,7 +176,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
     private UIButton _diagBtn = null!, _copySummaryBtn = null!, _exportBundleBtn = null!;
     private UIButton[] _dfModeBtns = null!;
-    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _plantedVegeCb = null!, _debugCb = null!;
+    private MyCheckBox _fullCb = null!, _alphaAutoCb = null!, _veinsCb = null!, _plantedVegeCb = null!, _debugCb = null!, _autoFoundationCb = null!;
     private MySlider _alphaSlider = null!, _blockInflateSlider = null!, _veinInflateSlider = null!, _dfMarginSlider = null!;
     private int _lastEstKB = -2;
 
@@ -367,27 +367,29 @@ public class ShieldPlannerWindow : ManualBehaviour
         var dfMarginLbl = UIUtil.AddText(PadX, 494f, root, "引怪安全余量", 15, LabelWidth, 28f);
         _dfMarginSlider = MySlider.CreateSlider(SliderX, 498f, root, 8f, 0f, 40f, "F0", SliderWidth, false, "m", 90f, dfMarginLbl);
 
+        _autoFoundationCb = MyCheckBox.CreateCheckBox(PadX, 530f, root, "代拍自动铺地基（耗背包地基与沙土，随当前样式，平面不耗）", 15);
+
         // —— 主动作按钮（3 × 180 + 2 × 12 = 564，右端精确落 592）——
-        _planBtn = UIUtil.AddButton(PadX, 552f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
+        _planBtn = UIUtil.AddButton(PadX, 582f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
-        _placeBtn = UIUtil.AddButton(220f, 552f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
-            "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。");
-        _blueprintBtn = UIUtil.AddButton(412f, 552f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
+        _placeBtn = UIUtil.AddButton(220f, 582f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
+            "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。开启「自动铺地基」时，水面/低地护盾会按游戏原版规则消耗地基与沙土自动补平（不足时弹窗确认）。");
+        _blueprintBtn = UIUtil.AddButton(412f, 582f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
 
         // —— 辅助诊断与排障导出（独立降权行）——
-        _diagBtn = UIUtil.AddButton(PadX, 596f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
+        _diagBtn = UIUtil.AddButton(PadX, 626f, 80f, root, "诊断", 14, () => Plugin.RunDiagnostic(), 28f,
             "轻量实测诊断", "仅读取当前星球官方覆盖率、充能阶段与塔数摘要并显示在状态栏/日志；不修改剪贴板，不写入文件。");
-        _debugCb = MyCheckBox.CreateCheckBox(120f, 597f, root, "调试记录", 14);
-        _copySummaryBtn = UIUtil.AddButton(224f, 596f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
+        _debugCb = MyCheckBox.CreateCheckBox(120f, 627f, root, "调试记录", 14);
+        _copySummaryBtn = UIUtil.AddButton(224f, 626f, 176f, root, "复制摘要 ~2KB", 13, () => Plugin.RunCopyDiagnosticSummary(), 28f,
             "复制紧凑排障摘要（会覆盖剪贴板）",
             "注意：点击后会直接覆盖系统剪贴板！生成约 1.5~3 KB 的紧凑 Markdown 报告，可直接 Ctrl+V 贴入 GitHub Issue；不写入磁盘文件。需先勾选「调试记录」。");
-        _exportBundleBtn = UIUtil.AddButton(412f, 596f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
+        _exportBundleBtn = UIUtil.AddButton(412f, 626f, 180f, root, "导出完整包 ~20KB", 13, () => Plugin.RunExportFullDiagnosticBundle(), 28f,
             "导出完整复现包 (.zip，不改剪贴板)",
             "仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。");
 
         // —— 底部说明（限定在 ContentWidth 内自动换行）——
-        var footer = UIUtil.AddText(PadX, 634f, root,
+        var footer = UIUtil.AddText(PadX, 664f, root,
             "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。",
             13, ContentWidth, 44f, TextAnchor.UpperLeft);
         footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
@@ -407,6 +409,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _veinInflateSlider.Value = PluginConfig.VeinInflateDeg.Value;
         _dfMarginSlider.Value = PluginConfig.DarkFogAggroMarginM.Value;
         _plantedVegeCb.Checked = PluginConfig.BlockPlantedVege.Value;
+        _autoFoundationCb.Checked = PluginConfig.AutoFoundation.Value;
         _debugCb.Checked = PluginConfig.DebugRecord.Value;
 
         _fullCb.OnClicked += () =>
@@ -440,6 +443,10 @@ public class ShieldPlannerWindow : ManualBehaviour
         _plantedVegeCb.OnClicked += () =>
         {
             PluginConfig.BlockPlantedVege.Value = _plantedVegeCb.Checked;
+        };
+        _autoFoundationCb.OnClicked += () =>
+        {
+            PluginConfig.AutoFoundation.Value = _autoFoundationCb.Checked;
         };
         _dfMarginSlider.slider.onValueChanged.AddListener(_ =>
         {

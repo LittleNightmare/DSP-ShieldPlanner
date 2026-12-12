@@ -39,6 +39,8 @@ public class Plugin : BaseUnityPlugin
     private List<SVec3>? _taskExisting;   // 已有护盾（对齐参考，蓝图模式用）
     private PlanSnapshot? _taskSnap;      // 快照副本（落地前对比建造变化用）
     private bool _pausedLogged;           // 暂停/界面遮挡延迟落地只提示一次
+    private bool _awaitingFoundationConfirm; // 地基/沙土不足，等待玩家弹窗确认（方案 B）
+    private UIMessageBox? _confirmDialog;  // 方案 B 的原生确认框引用（离开星球/退档时安全关闭）
 
     // 蓝图结果缓存：求解完成时玩家正处建造/粘贴模式 → 退出后自动打开粘贴
     private List<SVec3>? _pendingBlueprint;
@@ -144,6 +146,26 @@ public class Plugin : BaseUnityPlugin
         return true;
     }
 
+    /// <summary>清空地基/沙土不足的等待确认状态（幂等；同时关闭游戏原生确认框）。</summary>
+    private bool ClearPendingFoundationConfirm()
+    {
+        bool had = _awaitingFoundationConfirm || _confirmDialog != null;
+        _awaitingFoundationConfirm = false;
+        var dlg = _confirmDialog;
+        _confirmDialog = null;
+        if (dlg != null)
+        {
+            try
+            {
+                if (UIMessageBox.TopMessage() == dlg)
+                    UIMessageBox.CloseTopMessage();
+            }
+            catch { }
+        }
+        if (had) ShieldPlannerUI.SetBusy(false);
+        return had;
+    }
+
     /// <summary>清空待打开的蓝图缓存（幂等）。</summary>
     private bool ClearPendingBlueprint(bool hideBanner)
     {
@@ -171,6 +193,7 @@ public class Plugin : BaseUnityPlugin
         if (inst == null) return;
         inst.CancelActiveTask(reason, showBanner: false);
         inst.ClearPendingBlueprint(hideBanner: false);
+        inst.ClearPendingFoundationConfirm();
         inst.ResetDiagnosticCache();
         ShieldPlannerUI.ResetSessionUI();
     }
@@ -181,6 +204,7 @@ public class Plugin : BaseUnityPlugin
         if (inst == null) return;
         inst.CancelActiveTask("进入新对局清理", showBanner: false);
         inst.ClearPendingBlueprint(hideBanner: false);
+        inst.ClearPendingFoundationConfirm();
         inst.ResetDiagnosticCache();
         ShieldPlannerUI.ResetSessionUI();
         ShieldPlannerUI.OnPlanetChanged();
@@ -192,6 +216,7 @@ public class Plugin : BaseUnityPlugin
         if (inst == null) return;
         bool cancelled = inst.CancelActiveTask("离开目标星球", showBanner: false);
         bool droppedBp = inst.ClearPendingBlueprint(hideBanner: false);
+        inst.ClearPendingFoundationConfirm();
         inst.ResetDiagnosticCache();
         ShieldPlannerUI.HideBanner();
         ShieldPlannerUI.ResetStatus();
@@ -210,6 +235,7 @@ public class Plugin : BaseUnityPlugin
             inst.CancelActiveTask("切换至其他星球", showBanner: false);
         if (inst._pendingBlueprint != null && inst._pendingPlanet != planet)
             inst.ClearPendingBlueprint(hideBanner: true);
+        inst.ClearPendingFoundationConfirm();
         inst.ResetDiagnosticCache();
         ShieldPlannerUI.HideBanner();
         ShieldPlannerUI.ResetStatus();
@@ -240,8 +266,9 @@ public class Plugin : BaseUnityPlugin
         ShieldPlannerUI.Close();
         bool cancelled = inst.CancelActiveTask("机甲已被摧毁", showBanner: false);
         bool droppedBp = inst.ClearPendingBlueprint(hideBanner: false);
+        bool droppedConfirm = inst.ClearPendingFoundationConfirm();
         ShieldPlannerUI.HideBanner();
-        if (cancelled || droppedBp)
+        if (cancelled || droppedBp || droppedConfirm)
             ShieldPlannerUI.ResetStatus();
     }
 
@@ -258,6 +285,7 @@ public class Plugin : BaseUnityPlugin
         {
             CancelActiveTask("已离开对局", showBanner: false);
             ClearPendingBlueprint(hideBanner: true);
+            ClearPendingFoundationConfirm();
             ShieldPlannerUI.Close();
             ShieldPlannerUI.HideBanner();
             return;
@@ -308,6 +336,22 @@ public class Plugin : BaseUnityPlugin
                 ShieldPlannerUI.SetBusy(true);
             }
             return;
+        }
+
+        // 地基/沙土不足：等待玩家在原生弹窗中确认（期间保持忙碌，拦截重复触发）
+        if (_awaitingFoundationConfirm)
+        {
+            if (!IsInPlayableGame() || GameMain.localPlanet == null || GameMain.mainPlayer == null ||
+                !GameMain.mainPlayer.isAlive)
+            {
+                ClearPendingFoundationConfirm();
+                ShieldPlannerUI.ResetStatus();
+            }
+            else
+            {
+                ShieldPlannerUI.SetBusy(true);
+                return;
+            }
         }
 
         // Idle：蓝图结果缓存 → 玩家退出建造/粘贴模式后自动打开粘贴
@@ -418,10 +462,10 @@ public class Plugin : BaseUnityPlugin
             Log.LogWarning("[ShieldPlanner] 未处于有效对局中，不可执行诊断");
             return false;
         }
-        if (Instance._task != null)
+        if (Instance._task != null || Instance._awaitingFoundationConfirm)
         {
-            Log.LogInfo("[ShieldPlanner] 求解中，暂不可诊断（完成后即可）");
-            ShieldPlannerUI.ShowBanner("求解中，请等待完成后再诊断", 5f);
+            Log.LogInfo("[ShieldPlanner] 求解或等待确认中，暂不可诊断（完成后即可）");
+            ShieldPlannerUI.ShowBanner("求解或等待确认中，请完成后重试", 5f);
             return false;
         }
         if (requireDebugRecord && !PluginConfig.DebugRecord.Value)
@@ -463,6 +507,12 @@ public class Plugin : BaseUnityPlugin
         {
             Log.LogWarning("[ShieldPlanner] 求解中，已忽略本次触发（完成后可再次操作）");
             ShieldPlannerUI.ShowBanner("求解中，请等待完成后再操作", 5f);
+            return;
+        }
+        if (inst._awaitingFoundationConfirm)
+        {
+            Log.LogWarning("[ShieldPlanner] 等待地基确认中，已忽略本次触发");
+            ShieldPlannerUI.ShowBanner("请先处理地基确认弹窗", 5f);
             return;
         }
         var planet = GameMain.localPlanet;
@@ -542,6 +592,7 @@ public class Plugin : BaseUnityPlugin
         var asBlueprint = _taskAsBlueprint;
         var existing = _taskExisting;
         var snap = _taskSnap;
+        double elapsedSec = Math.Max(0.0, Time.realtimeSinceStartup - _taskStartRealtime);
 
         try
         {
@@ -615,27 +666,63 @@ public class Plugin : BaseUnityPlugin
                     for (int i = 0; i < src.Length; i++)
                         vegeNoCollider.Add(new Vector3(src[i].X, src[i].Y, src[i].Z));
                 }
-                ShieldPlannerRunner.Finalize(planet, dirs, place, out int ok, out int fail, out int waterCount,
-                    snap?.DarkFogMode ?? PluginConfig.DarkFogMode.Value,
-                    snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value,
-                    avoidVege, vegeNoCollider);
-                RecordLastSolve(planet, place ? "代拍" : "计划", snap, outcome, place, ok, fail, waterCount);
-                string shaderTag = outcome.FullShield
-                    ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"
-                    : $"预测防降落 {outcome.ExactDefenceRatio * 100:F2}%";
-                if (place)
+
+                if (!place)
                 {
-                    string waterNote = waterCount > 0 ? $"（{waterCount} 处位于水面/低地需补地基）" : "";
-                    ShieldPlannerUI.SetStatus($"代拍完成：成功 {ok}，失败 {fail}{waterNote} | {shaderTag}");
-                    ShieldPlannerUI.ShowBanner($"代拍完成：成功 {ok}，失败 {fail}{waterNote} | {shaderTag}（充能后点「诊断」核验）", 8f);
-                }
-                else
-                {
+                    ShieldPlannerRunner.Finalize(planet, dirs, false, out int okPlan, out int failPlan,
+                        out int waterPlan,
+                        snap?.DarkFogMode ?? PluginConfig.DarkFogMode.Value,
+                        snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value,
+                        false, null);
+                    RecordLastSolve(planet, "计划", snap, outcome, false, okPlan, failPlan, waterPlan, elapsedSec);
+                    string shaderTagPlan = outcome.FullShield
+                        ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"
+                        : $"预测防降落 {outcome.ExactDefenceRatio * 100:F2}%";
                     string tuneNote = (outcome.AddedCount > 0 || outcome.PrunedCount > 0)
                         ? $"（基础 {outcome.PlanACount}，+{outcome.AddedCount}/-{outcome.PrunedCount}）"
                         : "";
-                    ShieldPlannerUI.SetStatus($"计划完成：建议新增 {dirs.Count} 盾{tuneNote} | {shaderTag}");
-                    ShieldPlannerUI.ShowBanner($"计划完成：建议新增 {dirs.Count} 盾{tuneNote}，{shaderTag}（坐标已写入日志）", 8f);
+                    ShieldPlannerUI.SetStatus($"计划完成：建议新增 {dirs.Count} 盾{tuneNote} | {shaderTagPlan}");
+                    ShieldPlannerUI.ShowBanner($"计划完成：建议新增 {dirs.Count} 盾{tuneNote}，{shaderTagPlan}（坐标已写入日志）", 8f);
+                }
+                else
+                {
+                    // 阶段 1：解析最终可放置格点（避让 + 同批互不重叠）
+                    var factory = planet.factory;
+                    if (factory == null) return;
+                    var resolved = ShieldPlannerRunner.ResolvePlacementPositions(factory, planet, dirs,
+                        snap?.DarkFogMode ?? PluginConfig.DarkFogMode.Value,
+                        snap?.DarkFogAggroMarginM ?? PluginConfig.DarkFogAggroMarginM.Value,
+                        avoidVege, vegeNoCollider, out int resolveFail);
+
+                    if (resolved.Count == 0)
+                    {
+                        Log.LogWarning($"[ShieldPlanner] 全部 {dirs.Count} 个候选点均无法放置（被占用/禁区）");
+                        ShieldPlannerUI.SetStatus($"状态：代拍失败，{dirs.Count} 个候选点均无法放置");
+                        ShieldPlannerUI.ShowBanner("代拍失败：候选点均被占用或处于禁区，请调小避让缓冲", 8f);
+                        return;
+                    }
+
+                    // 阶段 2：预估地基/沙土需求（仅开启自动铺地基时）
+                    bool autoFoundation = PluginConfig.AutoFoundation.Value;
+                    FoundationEstimate? est = null;
+                    var player = GameMain.mainPlayer;
+                    if (autoFoundation && player != null)
+                        est = FoundationPaver.Estimate(planet, factory, player, resolved);
+
+                    bool needConfirm = autoFoundation && est != null &&
+                        est.TotalSitesNeedingFoundation > 0 && !est.IsEnough;
+
+                    if (!needConfirm)
+                    {
+                        var report = ShieldPlannerRunner.ExecuteResolvedPlacement(planet, resolved, resolveFail,
+                            autoFoundation, est, avoidVege);
+                        CompletePlacement(planet, snap, outcome, report, elapsedSec);
+                    }
+                    else
+                    {
+                        // 方案 B：仅不足时弹一次原生确认框
+                        BeginFoundationConfirm(planet, snap, outcome, resolved, resolveFail, est!, avoidVege, elapsedSec);
+                    }
                 }
             }
         }
@@ -657,12 +744,14 @@ public class Plugin : BaseUnityPlugin
             _taskExisting = null;
             _taskSnap = null;
             _pausedLogged = false;
-            ShieldPlannerUI.SetBusy(false);
+            if (!_awaitingFoundationConfirm)
+                ShieldPlannerUI.SetBusy(false);
         }
     }
 
     private void RecordLastSolve(PlanetData planet, string actionName, PlanSnapshot? snap, PlanOutcome outcome,
-        bool hasPlacement = false, int placedOk = 0, int placedFail = 0, int waterCount = 0)
+        bool hasPlacement = false, int placedOk = 0, int placedFail = 0, int waterCount = 0,
+        double elapsedSec = -1.0)
     {
         if (!PluginConfig.DebugRecord.Value)
         {
@@ -688,7 +777,9 @@ public class Plugin : BaseUnityPlugin
             ActionName = actionName,
             FullShield = outcome.FullShield,
             Alpha = outcome.Alpha,
-            ElapsedSec = Math.Max(0.0, Time.realtimeSinceStartup - _taskStartRealtime),
+            ElapsedSec = elapsedSec >= 0.0
+                ? elapsedSec
+                : Math.Max(0.0, Time.realtimeSinceStartup - _taskStartRealtime),
             CandidateCount = outcome.CandidateCount,
             ExistingCount = outcome.ExistingCount,
             PlanACount = outcome.PlanACount,
@@ -704,6 +795,116 @@ public class Plugin : BaseUnityPlugin
             ExistingDirs = existingGame,
             NewDirs = newGame,
         };
+    }
+
+    /// <summary>代拍落地完成：统一汇报（含自动铺地基消耗）并记录调试轨迹。</summary>
+    private void CompletePlacement(PlanetData planet, PlanSnapshot? snap, PlanOutcome outcome,
+        PlacementReport report, double elapsedSec)
+    {
+        RecordLastSolve(planet, "代拍", snap, outcome, true, report.Ok, report.Fail, report.WaterCount, elapsedSec);
+        string shaderTag = outcome.FullShield
+            ? $"预测满盾 {outcome.ExactFillRatio * 100:F2}%"
+            : $"预测防降落 {outcome.ExactDefenceRatio * 100:F2}%";
+
+        string sandNote = report.NetSandDelta < 0
+            ? $"，耗沙土 {-report.NetSandDelta}"
+            : report.NetSandDelta > 0 ? $"，获沙土 +{report.NetSandDelta}" : "";
+        string foundationNote;
+        if (report.PavedSites > 0)
+        {
+            foundationNote = $"（已铺地基 {report.PavedSites} 处：耗地基 {report.FoundationsUsed}{sandNote}" +
+                (report.WaterCount > 0 ? $"，另有 {report.WaterCount} 处需手动补）" : "）");
+        }
+        else
+        {
+            foundationNote = report.WaterCount > 0 ? $"（{report.WaterCount} 处位于水面/低地需补地基）" : "";
+        }
+
+        ShieldPlannerUI.SetStatus($"代拍完成：成功 {report.Ok}，失败 {report.Fail}{foundationNote} | {shaderTag}");
+        ShieldPlannerUI.ShowBanner($"代拍完成：成功 {report.Ok}，失败 {report.Fail}{foundationNote} | {shaderTag}（充能后点「诊断」核验）", 8f);
+    }
+
+    /// <summary>
+    /// 方案 B：地基或沙土不足时弹一次游戏原生确认框。
+    /// 确认后逐塔原子尽量铺设并放置全部护盾；取消则本次零修改。
+    /// </summary>
+    private void BeginFoundationConfirm(PlanetData planet, PlanSnapshot? snap, PlanOutcome outcome,
+        List<Vector3> resolved, int resolveFail, FoundationEstimate est, bool avoidVege, double elapsedSec)
+    {
+        _awaitingFoundationConfirm = true;
+        ShieldPlannerUI.SetBusy(true);
+
+        string sandText = est.TotalSandNeeded > 0
+            ? $"沙土：需要 {est.TotalSandNeeded}，现有 {est.AvailableSand}"
+            : "沙土：充足";
+        string msg =
+            $"共 {est.TotalSitesNeedingFoundation} 座护盾位于水面/低地，自动铺地基需要：\n" +
+            $"地基：需要 {est.TotalFoundationsNeeded} 块，现有 {est.AvailableFoundations} 块\n" +
+            $"{sandText}\n\n" +
+            "点「继续代拍」：按现有库存尽量铺地基（不足的位置留待手动补），并放置全部护盾预建造。\n" +
+            "点「取消」或按 Esc：本次不铺地基、不放置任何护盾。";
+
+        Log.LogInfo($"[ShieldPlanner] 地基/沙土不足，等待玩家确认：需地基 {est.TotalFoundationsNeeded}" +
+                    $"（现有 {est.AvailableFoundations}），需沙土 {est.TotalSandNeeded}（现有 {est.AvailableSand}），" +
+                    $"涉及 {est.TotalSitesNeedingFoundation} 座护盾");
+        ShieldPlannerUI.SetStatus($"状态：地基或沙土不足（需地基 {est.TotalFoundationsNeeded} / 沙土 {est.TotalSandNeeded}），等待确认…");
+
+        void FinishConfirm()
+        {
+            _awaitingFoundationConfirm = false;
+            _confirmDialog = null;
+            ShieldPlannerUI.SetBusy(false);
+        }
+
+        void OnCancel()
+        {
+            if (!_awaitingFoundationConfirm) return;
+            FinishConfirm();
+            Log.LogInfo("[ShieldPlanner] 玩家取消：本次代拍未铺地基、未放置任何护盾");
+            ShieldPlannerUI.SetStatus("状态：已取消代拍（地基或沙土不足）");
+            ShieldPlannerUI.ShowBanner("已取消代拍：地基或沙土不足", 6f);
+        }
+
+        void OnConfirm()
+        {
+            if (!_awaitingFoundationConfirm) return;
+            FinishConfirm();
+            if (!IsInPlayableGame() || GameMain.localPlanet != planet || planet.factory == null ||
+                GameMain.mainPlayer == null || !GameMain.mainPlayer.isAlive)
+            {
+                Log.LogWarning("[ShieldPlanner] 确认代拍时已离开目标星球（或机甲已摧毁），结果已丢弃");
+                ShieldPlannerUI.SetStatus("状态：代拍结果已丢弃（已离开目标星球）");
+                ShieldPlannerUI.ShowBanner("代拍结果已丢弃：已离开目标星球", 6f);
+                return;
+            }
+            try
+            {
+                // 弹窗期间背包可能变化，重新预估一次（逐塔原子扣除仍会二次校验）
+                var freshEst = FoundationPaver.Estimate(planet, planet.factory, GameMain.mainPlayer, resolved);
+                var report = ShieldPlannerRunner.ExecuteResolvedPlacement(planet, resolved, resolveFail,
+                    true, freshEst, avoidVege);
+                CompletePlacement(planet, snap, outcome, report, elapsedSec);
+            }
+            catch (Exception e)
+            {
+                Log.LogError($"[ShieldPlanner] 确认后放置失败: {e.Message}\n{e.StackTrace}");
+                ShieldPlannerUI.SetStatus($"状态：放置出错（{e.Message}）");
+                ShieldPlannerUI.ShowBanner("放置出错，请查看 BepInEx 日志", 6f);
+            }
+        }
+
+        try
+        {
+            _confirmDialog = UIMessageBox.Show("护盾代拍：地基或沙土不足", msg,
+                "取消", "继续代拍", UIMessageBox.WARNING, OnCancel, OnConfirm);
+        }
+        catch (Exception e)
+        {
+            FinishConfirm();
+            Log.LogError($"[ShieldPlanner] 无法弹出地基确认框: {e.Message}\n{e.StackTrace}");
+            ShieldPlannerUI.SetStatus("状态：无法弹出确认框，本次代拍已取消");
+            ShieldPlannerUI.ShowBanner("无法弹出确认框，本次代拍已取消（请查看日志）", 6f);
+        }
     }
 
     /// <summary>玩家是否处于建造/粘贴/拆除等工具模式（activeTool 非空闲）。</summary>
