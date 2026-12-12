@@ -1,5 +1,10 @@
 # DSP ShieldPlanner（戴森球计划 · 行星护盾规划器）
 
+[![Thunderstore](https://img.shields.io/badge/Thunderstore-DSPShieldPlanner-2b2b2b)](https://thunderstore.io/c/dyson-sphere-program/p/LittleNightmare/DSPShieldPlanner/)　[![GitHub](https://img.shields.io/badge/GitHub-源码%20·%20Release%20·%20反馈-181717?logo=github)](https://github.com/LittleNightmare/DSP-ShieldPlanner)
+
+- **Thunderstore（r2modman / Gale 安装与自动更新）**：https://thunderstore.io/c/dyson-sphere-program/p/LittleNightmare/DSPShieldPlanner/
+- **GitHub（源码 / Release 下载 / 问题反馈）**：https://github.com/LittleNightmare/DSP-ShieldPlanner
+
 自动为你的星球规划**最省数量的行星护盾布局**：自动避开已有工厂建筑、矿脉与黑雾，自动计入你已经拍好的护盾，支持**一键批量放置（代拍）**或**生成全球蓝图粘贴**，并可一键读取游戏真实覆盖率进行核验。
 
 ---
@@ -68,7 +73,7 @@
 ### 构建、测试与部署
 
 ```bash
-# 编译 mod（默认从 r2modman Default profile 解析 BepInEx/Harmony/CommonAPI）
+# 编译 mod（游戏/框架程序集由 NuGet 自动还原，见根目录 nuget.config）
 dotnet build src/DSP.ShieldPlanner/DSP.ShieldPlanner.csproj -c Release
 
 # 运行求解器回归测试（19 场景：覆盖/补洞/10万禁点性能/映射自洽/Shader仿真/协作取消/黑雾与碰撞体变半径禁区）
@@ -81,7 +86,7 @@ bash scripts/build-deploy.sh
 bash scripts/build-thunderstore.sh
 ```
 
-> 首次克隆需将本地游戏 `DSPGAME_Data/Managed` 下的 `Assembly-CSharp.dll` 与 `UnityEngine*.dll` 放入 `assemblies/`（被 `.gitignore` 忽略），编译时由 `BepInEx.AssemblyPublicizer` 自动公开化。
+> 编译依赖（`DysonSphereProgram.GameLibs`、`BepInEx.Core`、`UnityEngine.Modules`、`DysonSphereProgram.Modding.CommonAPI`）全部通过根目录 `nuget.config` 的 NuGet 源自动还原，**首次克隆无需再手动拷贝 `assemblies/` 与 `lib/`**，本地与 GitHub Actions 行为一致。（注：社区 `GameLibs` 是精简 + 已公开化的程序集，仅用于编译；反编译取证仍需读本机游戏目录里的原版 DLL。）
 
 ### 目录结构
 

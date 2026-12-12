@@ -284,7 +284,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         }
     }
 
-    protected override void _OnOpen()
+    public override void _OnOpen()
     {
         base._OnOpen();
         ApplyWindowRect();
@@ -294,14 +294,14 @@ public class ShieldPlannerWindow : ManualBehaviour
         RefreshState();
     }
 
-    protected override bool _OnInit()
+    public override bool _OnInit()
     {
         if (!base._OnInit()) return false;
         ApplyWindowRect();
         return true;
     }
 
-    protected override void _OnCreate()
+    public override void _OnCreate()
     {
         base._OnCreate();
         ApplyWindowRect();
@@ -537,7 +537,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     }
 
     /// <summary>每帧（窗口打开时）：尺寸锁死 + Esc 关闭 + 状态行/按钮同步。</summary>
-    protected override void _OnUpdate()
+    public override void _OnUpdate()
     {
         base._OnUpdate();
         if (!Plugin.IsInPlayableGame())

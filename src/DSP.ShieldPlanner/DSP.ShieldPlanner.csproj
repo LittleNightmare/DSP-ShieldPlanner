@@ -8,6 +8,9 @@
     <RootNamespace>DSP.ShieldPlanner</RootNamespace>
     <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- 编译引用的游戏/框架程序集来自 NuGet（见 nuget.config），不随 mod 分发 -->
+    <NoWarn>$(NoWarn);MSB3277</NoWarn>
+    <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
   </PropertyGroup>
 
   <!-- net472 编译所需的 reference assemblies（dotnet SDK 不内置） -->
@@ -15,79 +18,17 @@
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
   </ItemGroup>
 
-  <!-- 编译时自动生成 publicized 版 Assembly-CSharp（BepInEx.AssemblyPublicizer） -->
+  <!-- 社区 NuGet 构建依赖：纯编译期引用，不复制进输出目录 -->
   <ItemGroup>
-    <PackageReference Include="BepInEx.AssemblyPublicizer" Version="0.4.1" PrivateAssets="all" />
+    <PackageReference Include="BepInEx.Core" Version="5.4.17" IncludeAssets="compile" />
+    <PackageReference Include="UnityEngine.Modules" Version="2022.3.62" IncludeAssets="compile" />
+    <PackageReference Include="DysonSphereProgram.GameLibs" Version="0.10.35.29659-r.0" IncludeAssets="compile" />
+    <PackageReference Include="DysonSphereProgram.Modding.CommonAPI" Version="1.6.5" IncludeAssets="compile" />
   </ItemGroup>
 
   <!-- 求解器库（纯算法，无游戏依赖） -->
   <ItemGroup>
     <ProjectReference Include="..\DSP.ShieldPlanner.Solver\DSP.ShieldPlanner.Solver.csproj" />
-  </ItemGroup>
-
-  <!-- r2modman 默认路径（支持 -p:R2Profile=xxx / -p:R2ProfileDir=... / -p:BepInExDll=... / -p:HarmonyDll=... / -p:CommonApiDll=... 覆盖） -->
-  <PropertyGroup>
-    <R2Profile Condition="'$(R2Profile)' == ''">Default</R2Profile>
-    <R2ProfileDir Condition="'$(R2ProfileDir)' == '' and '$(APPDATA)' != ''">$(APPDATA)\r2modmanPlus-local\DysonSphereProgram\profiles\$(R2Profile)</R2ProfileDir>
-    <BepInExDll Condition="'$(BepInExDll)' == '' and Exists('..\..\lib\BepInEx.dll')">..\..\lib\BepInEx.dll</BepInExDll>
-    <BepInExDll Condition="'$(BepInExDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\core\BepInEx.dll</BepInExDll>
-    <HarmonyDll Condition="'$(HarmonyDll)' == '' and Exists('..\..\lib\0Harmony.dll')">..\..\lib\0Harmony.dll</HarmonyDll>
-    <HarmonyDll Condition="'$(HarmonyDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\core\0Harmony.dll</HarmonyDll>
-    <CommonApiDll Condition="'$(CommonApiDll)' == '' and Exists('..\..\lib\CommonAPI.dll')">..\..\lib\CommonAPI.dll</CommonApiDll>
-    <CommonApiDll Condition="'$(CommonApiDll)' == '' and '$(R2ProfileDir)' != ''">$(R2ProfileDir)\BepInEx\plugins\CommonAPI-CommonAPI\CommonAPI.dll</CommonApiDll>
-  </PropertyGroup>
-
-  <!-- BepInEx / Harmony / CommonAPI 运行时引用 -->
-  <ItemGroup>
-    <Reference Include="BepInEx">
-      <HintPath>$(BepInExDll)</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="0Harmony">
-      <HintPath>$(HarmonyDll)</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="CommonAPI">
-      <HintPath>$(CommonApiDll)</HintPath>
-      <Private>false</Private>
-    </Reference>
-  </ItemGroup>
-
-  <!-- 游戏程序集（DSPGAME_Data/Managed，Unity 2022.3.62） -->
-  <ItemGroup>
-    <Reference Include="Assembly-CSharp">
-      <HintPath>..\..\assemblies\Assembly-CSharp.dll</HintPath>
-      <Private>false</Private>
-      <Publicize>true</Publicize>
-    </Reference>
-    <Reference Include="UnityEngine.CoreModule">
-      <HintPath>..\..\assemblies\UnityEngine.CoreModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine">
-      <HintPath>..\..\assemblies\UnityEngine.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.IMGUIModule">
-      <HintPath>..\..\assemblies\UnityEngine.IMGUIModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.InputLegacyModule">
-      <HintPath>..\..\assemblies\UnityEngine.InputLegacyModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.TextRenderingModule">
-      <HintPath>..\..\assemblies\UnityEngine.TextRenderingModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.UI">
-      <HintPath>..\..\assemblies\UnityEngine.UI.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="UnityEngine.UIModule">
-      <HintPath>..\..\assemblies\UnityEngine.UIModule.dll</HintPath>
-      <Private>false</Private>
-    </Reference>
   </ItemGroup>
 
 </Project>

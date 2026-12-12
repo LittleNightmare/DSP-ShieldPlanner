@@ -1,0 +1,26 @@
+[config]
+schemaVersion = "0.0.1"
+
+[package]
+namespace = "LittleNightmare"
+name = "DSPShieldPlanner"
+versionNumber = "0.8.0"
+description = "Planetary shield planner for DSP: minimal shield layouts avoiding buildings, veins & Dark Fog, with one-click placement or global blueprint. 戴森球计划行星护盾规划器：自动避开建筑/矿脉/黑雾，一键代拍或生成全球蓝图。"
+websiteUrl = "https://github.com/LittleNightmare/DSP-ShieldPlanner"
+containsNsfwContent = false
+
+[package.dependencies]
+xiaoye97-BepInEx = "5.4.17"
+CommonAPI-CommonAPI = "1.6.7"
+
+[build]
+icon = "./icon.png"
+readme = "./README.md"
+outdir = "./dist"
+
+[publish]
+repository = "https://thunderstore.io"
+communities = ["dyson-sphere-program"]
+
+[publish.categories]
+dyson-sphere-program = ["quality-of-life", "blueprints"]

@@ -1,0 +1,73 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 校验 tag 与版本号一致
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          MANIFEST_VER=$(python3 -c "import json;print(json.load(open('manifest.json',encoding='utf-8'))['version_number'])")
+          CODE_VER=$(sed -n 's/.*PLUGIN_VERSION[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' src/DSP.ShieldPlanner/Plugin.cs)
+          TOML_VER=$(sed -n 's/^[[:space:]]*versionNumber[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' thunderstore.toml)
+          echo "tag=$TAG_VER manifest=$MANIFEST_VER plugin=$CODE_VER toml=$TOML_VER"
+          if [ "$TAG_VER" != "$MANIFEST_VER" ] || [ "$TAG_VER" != "$CODE_VER" ] || [ "$TAG_VER" != "$TOML_VER" ]; then
+            echo "::error::tag / manifest.json / Plugin.cs / thunderstore.toml 版本号不一致，请先统一版本号再打 tag"
+            exit 1
+          fi
+          echo "TAG_VER=$TAG_VER" >> "$GITHUB_ENV"
+
+      - name: 求解器回归测试
+        run: dotnet run --project tests/SolverTest -c Release
+
+      - name: 编译并打包 Thunderstore zip
+        run: bash scripts/build-thunderstore.sh
+
+      - name: 生成 Release 说明（截取 CHANGELOG 对应版本段落）
+        run: |
+          python3 - "$TAG_VER" > release_notes.md <<'PY'
+          import re, sys
+
+          ver = sys.argv[1]
+          text = open('CHANGELOG.md', encoding='utf-8').read()
+          m = re.search(rf'^##\s+{re.escape(ver)}\s*$(.*?)(?=^##\s|\Z)', text, re.M | re.S)
+          body = m.group(1).strip() if m else ''
+          print(body if body else f'Release v{ver}')
+          PY
+          cat release_notes.md
+
+      - name: 创建 GitHub Release 并上传 zip
+        uses: softprops/action-gh-release@v2
+        with:
+          name: v${{ env.TAG_VER }}
+          body_path: release_notes.md
+          files: dist/DSPShieldPlanner-${{ env.TAG_VER }}.zip
+
+      - name: 发布到 Thunderstore（未配置 token 时跳过）
+        env:
+          TCLI_AUTH_TOKEN: ${{ secrets.TCLI_AUTH_TOKEN }}
+        run: |
+          if [ -z "$TCLI_AUTH_TOKEN" ]; then
+            echo "未配置 TCLI_AUTH_TOKEN，跳过 Thunderstore 自动发布"
+            exit 0
+          fi
+          dotnet tool install -g tcli
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+          export PATH="$HOME/.dotnet/tools:$PATH"
+          tcli publish --file "dist/DSPShieldPlanner-${TAG_VER}.zip"

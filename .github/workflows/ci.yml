@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: 校验版本号与 manifest 元数据
+        run: |
+          python3 - <<'PY'
+          import json, re, sys
+
+          manifest = json.load(open('manifest.json', encoding='utf-8'))
+          desc = manifest['description']
+          assert '\n' not in desc, 'manifest.json description 不能包含换行'
+          assert len(desc) <= 250, f'manifest.json description 超长：{len(desc)}'
+
+          src = open('src/DSP.ShieldPlanner/Plugin.cs', encoding='utf-8').read()
+          m = re.search(r'PLUGIN_VERSION\s*=\s*"([^"]*)"', src)
+          assert m, '未找到 Plugin.cs 中的 PLUGIN_VERSION'
+          code_ver = m.group(1)
+
+          if manifest['version_number'] != code_ver:
+              print(f"::error::manifest.json ({manifest['version_number']}) 与 Plugin.cs ({code_ver}) 版本号不一致")
+              sys.exit(1)
+
+          toml = open('thunderstore.toml', encoding='utf-8').read()
+          tm = re.search(r'versionNumber\s*=\s*"([^"]*)"', toml)
+          if not tm or tm.group(1) != code_ver:
+              print(f"::error::thunderstore.toml versionNumber 与 Plugin.cs ({code_ver}) 不一致")
+              sys.exit(1)
+
+          print(f"版本校验通过：{code_ver}")
+          PY
+
+      - name: 求解器回归测试
+        run: dotnet run --project tests/SolverTest -c Release
+
+      - name: 编译 mod（Release）
+        run: dotnet build src/DSP.ShieldPlanner/DSP.ShieldPlanner.csproj -c Release --no-incremental
