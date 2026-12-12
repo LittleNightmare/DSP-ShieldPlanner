@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "description": "DSP ShieldPlanner 游戏兼容性基线：只保存关键类型/方法文本的 SHA-256，不含任何游戏源码。",
+  "gameFileVersion": "0.0.0.0",
+  "assemblySha256": "35475698c4f8212fb67e2345f1c4427c3e6953be0ab3d049cd5af61fca6df67c",
+  "ilspycmdVersion": "ilspycmd: 10.1.1.8388",
+  "updatedAt": "2026-12-12",
+  "targets": [
+    {
+      "type": "BuildTool_BlueprintPaste",
+      "member": "ComputeReform",
+      "kind": "method",
+      "modFile": "Placement/FoundationPaver.cs",
+      "note": "护盾底座 landPoints 包围盒采样（决定铺哪些地基格）",
+      "sha256": "df7ec9aa916c45af5de8bf501dcd54b06eba5cd1363df9f112125dcbbe348bdc",
+      "lineCount": 62
+    },
+    {
+      "type": "BuildTool_BlueprintPaste",
+      "member": "AddReformGridId",
+      "kind": "method",
+      "modFile": "Placement/FoundationPaver.cs",
+      "note": "方向 → 地形格 ID 与奇偶棋盘格补偿算法",
+      "sha256": "0ed22d194fe5032bab349369e404b544dcffb01ef9acecd12fc8bdf480c273ba",
+      "lineCount": 48
+    },
+    {
+      "type": "BuildTool_BlueprintPaste",
+      "member": "GetLatAndLngRadByGridId",
+      "kind": "method",
+      "modFile": "Placement/FoundationPaver.cs",
+      "note": "地形格 ID → 经纬度弧度（平整半径定位基准）",
+      "sha256": "f25358431ba8dcadc9b632f902994dd3d9e641ed92808f3e2ddc42b4ddab1022",
+      "lineCount": 9
+    },
+    {
+      "type": "BuildTool_BlueprintPaste",
+      "member": "TryComputeFlattenTerrainReform",
+      "kind": "method",
+      "modFile": "Placement/FoundationPaver.cs",
+      "note": "0.45m 洼地阈值、平整半径系数、沙土点数公式",
+      "sha256": "37099886bb105f1192a2afc16a880fef9878227cee997a49b32354cd9e4a6e0b",
+      "lineCount": 126
+    },
+    {
+      "type": "BuildTool_BlueprintPaste",
+      "member": "CalculateReformData",
+      "kind": "method",
+      "modFile": "Placement/FoundationPaver.cs",
+      "note": "增产剂 incTableMilli 沙土折算与地基/沙土总需求",
+      "sha256": "9c3edb5840cd52a6cc08163390b20d8611ff58f05e1a2e8535a1197a620d7f35",
+      "lineCount": 322
+    },
+    {
+      "type": "PlanetATField",
+      "member": "UpdateGeneratorMatrix",
+      "kind": "method",
+      "modFile": "GameData/ShieldInfo.cs, Solver/ATFieldSim.cs",
+      "note": "generatorMatrix 80 塔上限与护盾场更新",
+      "sha256": "b2921073860d68318c92b5d30b9677ea3f2e4ff638640122a5760120d923ea48",
+      "lineCount": 37
+    },
+    {
+      "type": "BlueprintUtils",
+      "member": "RefreshBuildPreview",
+      "kind": "method",
+      "modFile": "Placement/BlueprintBuilder.cs",
+      "note": "多 area 蓝图回归线分割与自带地基限制",
+      "sha256": "bf5b98d3b70be51ff0a931944e714f718a5dd6de376c64429f78b12a39ca20a9",
+      "lineCount": 534
+    },
+    {
+      "type": "BlueprintUtils",
+      "member": "GenerateAreaGratBoxByBPData",
+      "kind": "method",
+      "modFile": "Placement/BlueprintBuilder.cs",
+      "note": "多 area 蓝图经纬度网格盒生成（赤道 0° 旋转约束）",
+      "sha256": "cec0389c44b1e3438c5932d3a3b94fc5e91d63547a6767d8718054294dc3c941",
+      "lineCount": 112
+    },
+    {
+      "type": "VegeData",
+      "member": "VegeData",
+      "kind": "type",
+      "modFile": "GameData/FactoryScanner.cs",
+      "note": "装饰植被判定字段（original / stateFlags / protoId）",
+      "sha256": "c1d0e31adec023bcbff42e872860e071ab91b3cb741e6122c964c8bc8149b4df",
+      "lineCount": 136
+    }
+  ]
+}
