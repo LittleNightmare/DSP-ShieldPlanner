@@ -438,3 +438,5 @@ tools/prototype/__pycache__/
 tools/prototype/*.html
 tools/prototype/bp1_code_raw.txt
 lib/
+# 游戏反编译产物仅作本地研究证据，不随仓库分发（版权原因）
+docs/decompiled/
