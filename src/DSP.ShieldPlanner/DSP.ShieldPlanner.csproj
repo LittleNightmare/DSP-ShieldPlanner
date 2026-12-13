@@ -11,6 +11,8 @@
     <!-- 编译引用的游戏/框架程序集来自 NuGet（见 nuget.config），不随 mod 分发 -->
     <NoWarn>$(NoWarn);MSB3277</NoWarn>
     <MSBuildWarningsAsMessages>MSB3277</MSBuildWarningsAsMessages>
+    <!-- 配合 publicized GameLibs + SkipVerification：允许访问游戏私有成员（DSP 社区标准写法） -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <!-- net472 编译所需的 reference assemblies（dotnet SDK 不内置） -->

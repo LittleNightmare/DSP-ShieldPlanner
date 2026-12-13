@@ -702,26 +702,25 @@ public class Plugin : BaseUnityPlugin
                         return;
                     }
 
-                    // 阶段 2：预估地基/沙土需求（仅开启自动铺地基时）
+                    // 阶段 2：委托游戏原生流程自动铺地基（仅开启时）
                     bool autoFoundation = PluginConfig.AutoFoundation.Value;
-                    FoundationEstimate? est = null;
                     var player = GameMain.mainPlayer;
+                    FoundationPaveResult? paveResult = null;
                     if (autoFoundation && player != null)
-                        est = FoundationPaver.Estimate(planet, factory, player, resolved);
+                        paveResult = FoundationPaver.TryPaveNative(planet, factory, player, resolved);
 
-                    bool needConfirm = autoFoundation && est != null &&
-                        est.TotalSitesNeedingFoundation > 0 && !est.IsEnough;
+                    bool needConfirm = paveResult.HasValue && paveResult.Value.InsufficientMaterials;
 
                     if (!needConfirm)
                     {
                         var report = ShieldPlannerRunner.ExecuteResolvedPlacement(planet, resolved, resolveFail,
-                            autoFoundation, est, avoidVege);
+                            avoidVege, paveResult);
                         CompletePlacement(planet, snap, outcome, report, elapsedSec);
                     }
                     else
                     {
-                        // 方案 B：仅不足时弹一次原生确认框
-                        BeginFoundationConfirm(planet, snap, outcome, resolved, resolveFail, est!, avoidVege, elapsedSec);
+                        // 方案 B：游戏判定材料不足时弹一次原生确认框
+                        BeginFoundationConfirm(planet, snap, outcome, resolved, resolveFail, avoidVege, elapsedSec);
                     }
                 }
             }
@@ -810,9 +809,9 @@ public class Plugin : BaseUnityPlugin
             ? $"，耗沙土 {-report.NetSandDelta}"
             : report.NetSandDelta > 0 ? $"，获沙土 +{report.NetSandDelta}" : "";
         string foundationNote;
-        if (report.PavedSites > 0)
+        if (report.FoundationPaved)
         {
-            foundationNote = $"（已铺地基 {report.PavedSites} 处：耗地基 {report.FoundationsUsed}{sandNote}" +
+            foundationNote = $"（已自动铺地基：耗地基 {report.FoundationsUsed}{sandNote}" +
                 (report.WaterCount > 0 ? $"，另有 {report.WaterCount} 处需手动补）" : "）");
         }
         else
@@ -825,29 +824,32 @@ public class Plugin : BaseUnityPlugin
     }
 
     /// <summary>
-    /// 方案 B：地基或沙土不足时弹一次游戏原生确认框。
-    /// 确认后逐塔原子尽量铺设并放置全部护盾；取消则本次零修改。
+    /// 方案 B：游戏原生判定地基或沙土不足时弹一次确认框。
+    /// 确认后不铺地基、直接放置全部护盾预建造；取消则本次零修改。
     /// </summary>
     private void BeginFoundationConfirm(PlanetData planet, PlanSnapshot? snap, PlanOutcome outcome,
-        List<Vector3> resolved, int resolveFail, FoundationEstimate est, bool avoidVege, double elapsedSec)
+        List<Vector3> resolved, int resolveFail, bool avoidVege, double elapsedSec)
     {
         _awaitingFoundationConfirm = true;
         ShieldPlannerUI.SetBusy(true);
 
-        string sandText = est.TotalSandNeeded > 0
-            ? $"沙土：需要 {est.TotalSandNeeded}，现有 {est.AvailableSand}"
-            : "沙土：充足";
+        var mainPlayer = GameMain.mainPlayer;
+        int bagFoundations = mainPlayer?.package?.GetItemCount(FoundationPaver.FoundationItemId) ?? 0;
+        int handFoundations = mainPlayer != null && mainPlayer.inhandItemId == FoundationPaver.FoundationItemId
+            ? mainPlayer.inhandItemCount : 0;
+        long sandCount = mainPlayer?.sandCount ?? 0;
         string msg =
-            $"共 {est.TotalSitesNeedingFoundation} 座护盾位于水面/低地，自动铺地基需要：\n" +
-            $"地基：需要 {est.TotalFoundationsNeeded} 块，现有 {est.AvailableFoundations} 块\n" +
-            $"{sandText}\n\n" +
-            "点「继续代拍」：按现有库存尽量铺地基（不足的位置留待手动补），并放置全部护盾预建造。\n" +
-            "点「取消」或按 Esc：本次不铺地基、不放置任何护盾。";
+            "游戏原生检测地基或沙土不足，本次未能自动铺地基。\n" +
+            $"当前地基：背包 {bagFoundations} 块" +
+            (handFoundations > 0 ? $" + 手持 {handFoundations} 块（手持不计入）" : "") +
+            $" | 当前沙土：{sandCount}\n\n" +
+            $"共 {resolved.Count} 座护盾待放置，其中位于水面/低地的需后续手动补地基。\n\n" +
+            "点「继续代拍」：不铺地基，直接放置全部护盾预建造。\n" +
+            "点「取消」或按 Esc：本次不放置任何护盾。";
 
-        Log.LogInfo($"[ShieldPlanner] 地基/沙土不足，等待玩家确认：需地基 {est.TotalFoundationsNeeded}" +
-                    $"（现有 {est.AvailableFoundations}），需沙土 {est.TotalSandNeeded}（现有 {est.AvailableSand}），" +
-                    $"涉及 {est.TotalSitesNeedingFoundation} 座护盾");
-        ShieldPlannerUI.SetStatus($"状态：地基或沙土不足（需地基 {est.TotalFoundationsNeeded} / 沙土 {est.TotalSandNeeded}），等待确认…");
+        Log.LogInfo("[ShieldPlanner] 游戏原生判定地基/沙土不足，等待玩家确认：" +
+                    $"涉及 {resolved.Count} 座护盾");
+        ShieldPlannerUI.SetStatus("状态：地基或沙土不足（游戏原生判定），等待确认…");
 
         void FinishConfirm()
         {
@@ -879,10 +881,9 @@ public class Plugin : BaseUnityPlugin
             }
             try
             {
-                // 弹窗期间背包可能变化，重新预估一次（逐塔原子扣除仍会二次校验）
-                var freshEst = FoundationPaver.Estimate(planet, planet.factory, GameMain.mainPlayer, resolved);
+                // 确认后不铺地基，直接放置护盾预建造
                 var report = ShieldPlannerRunner.ExecuteResolvedPlacement(planet, resolved, resolveFail,
-                    true, freshEst, avoidVege);
+                    avoidVege, null);
                 CompletePlacement(planet, snap, outcome, report, elapsedSec);
             }
             catch (Exception e)

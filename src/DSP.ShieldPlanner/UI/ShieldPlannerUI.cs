@@ -373,7 +373,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _planBtn = UIUtil.AddButton(PadX, 582f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
         _placeBtn = UIUtil.AddButton(220f, 582f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
-            "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。开启「自动铺地基」时，水面/低地护盾会按游戏原版规则消耗地基与沙土自动补平（不足时弹窗确认）。");
+            "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。开启「自动铺地基」时，水面/低地护盾会走游戏原生蓝图规则消耗背包地基与沙土自动补平（不足时弹窗确认；正处蓝图粘贴模式时跳过）。");
         _blueprintBtn = UIUtil.AddButton(412f, 582f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
 

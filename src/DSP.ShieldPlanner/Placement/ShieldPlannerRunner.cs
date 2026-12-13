@@ -86,11 +86,10 @@ public struct PlacementReport
     public int Fail;
     /// <summary>最终仍未铺上地基的水面/低地护盾座数（需玩家手动补）。</summary>
     public int WaterCount;
-    public int PavedSites;
+    /// <summary>是否通过游戏原生流程铺过地基。</summary>
+    public bool FoundationPaved;
     public int FoundationsUsed;
     public long NetSandDelta;
-    public bool InsufficientFoundation;
-    public bool InsufficientSand;
 }
 
 /// <summary>
@@ -483,27 +482,25 @@ public static class ShieldPlannerRunner
     }
 
     /// <summary>
-    /// 第二阶段：铺地基（可选）并放置预建造。
-    /// 地基在放置前统一铺设，使水面/低地上的护盾底座能正常落地。
+    /// 第二阶段：放置预建造。
+    /// 地基已在放置前通过 <see cref="FoundationPaver.TryPaveNative"/> 委托游戏原生流程铺好。
     /// </summary>
     public static PlacementReport ExecuteResolvedPlacement(PlanetData planet, List<Vector3> resolvedPositions,
-        int resolveFailCount, bool autoFoundation, FoundationEstimate? estimate, bool avoidPlantedVege)
+        int resolveFailCount, bool avoidPlantedVege, FoundationPaveResult? paveResult = null)
     {
         var report = new PlacementReport { Fail = resolveFailCount };
         var factory = planet.factory;
         if (factory == null) return report;
 
-        var player = GameMain.mainPlayer;
-        if (autoFoundation && estimate != null && estimate.TotalSitesNeedingFoundation > 0 && player != null)
+        if (paveResult.HasValue)
         {
-            var applied = FoundationPaver.Apply(planet, factory, player, estimate, avoidPlantedVege);
-            report.PavedSites = applied.PavedSites;
-            report.FoundationsUsed = applied.FoundationsUsed;
-            report.NetSandDelta = applied.NetSandDelta;
-            report.InsufficientFoundation = applied.InsufficientFoundation;
-            report.InsufficientSand = applied.InsufficientSand;
-            report.WaterCount = applied.UnpavedWaterSites;
+            var pave = paveResult.Value;
+            report.FoundationPaved = pave.Paved;
+            report.FoundationsUsed = pave.FoundationsUsed;
+            report.NetSandDelta = pave.SandDelta;
         }
+
+        bool needWaterCount = !paveResult.HasValue || !paveResult.Value.Succeeded;
 
         for (int i = 0; i < resolvedPositions.Count; i++)
         {
@@ -512,7 +509,7 @@ public static class ShieldPlannerRunner
             if (pid > 0)
             {
                 report.Ok++;
-                if (!autoFoundation && PrebuildPlacer.NeedsFoundation(planet, pos))
+                if (needWaterCount && PrebuildPlacer.NeedsFoundation(planet, pos))
                     report.WaterCount++;
             }
             else
@@ -525,8 +522,8 @@ public static class ShieldPlannerRunner
 
         double fill = ShieldInfo.GetGlobeFillRatio(ShieldInfo.GetATField());
         double cov = ShieldInfo.GetGlobeDefenceCoverageRatio(ShieldInfo.GetATField());
-        string foundationTip = report.PavedSites > 0
-            ? $" | 已自动铺地基 {report.PavedSites} 处（耗地基 {report.FoundationsUsed}" +
+        string foundationTip = report.FoundationPaved
+            ? $" | 已自动铺地基（耗地基 {report.FoundationsUsed}" +
               (report.NetSandDelta != 0 ? $"，沙土 {report.NetSandDelta:+#;-#;0}" : "") + "）"
             : "";
         string waterTip = report.WaterCount > 0 ? $" | 其中 {report.WaterCount} 处位于水面/低地需手动补地基" : "";
