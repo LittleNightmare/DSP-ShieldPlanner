@@ -4,7 +4,7 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "LittleNightmare"
 name = "DSPShieldPlanner"
-versionNumber = "0.8.0"
+versionNumber = "0.9.0"
 description = "Planetary shield planner for DSP: minimal shield layouts avoiding buildings, veins & Dark Fog, with one-click placement or global blueprint. 戴森球计划行星护盾规划器：自动避开建筑/矿脉/黑雾，一键代拍或生成全球蓝图。"
 websiteUrl = "https://github.com/LittleNightmare/DSP-ShieldPlanner"
 containsNsfwContent = false
