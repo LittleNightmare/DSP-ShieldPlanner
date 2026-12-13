@@ -146,41 +146,42 @@ function Get-MemberBlock([string]$typeText, [string]$memberName) {
         $ch = $typeText[$i]
         $next = if ($i + 1 -lt $len) { $typeText[$i + 1] } else { [char]0 }
 
-        switch ($state) {
-            'normal' {
-                if ($ch -eq '/' -and $next -eq '/') { $state = 'lineComment'; $i += 2; continue }
-                if ($ch -eq '/' -and $next -eq '*') { $state = 'blockComment'; $i += 2; continue }
-                if ($ch -eq '@' -and $next -eq '"') { $state = 'verbatimString'; $i += 2; continue }
-                if ($ch -eq '"') { $state = 'string'; $i++; continue }
-                if ($ch -eq "'") { $state = 'char'; $i++; continue }
-                if ($ch -eq '{') { $depth++; $seenOpen = $true }
-                elseif ($ch -eq '}') {
-                    $depth--
-                    if ($seenOpen -and $depth -le 0) { return $typeText.Substring($start, $i - $start + 1) }
-                }
-                elseif ($ch -eq ';' -and -not $seenOpen) {
-                    # 表达式体成员（=> ...;）无花括号
-                    return $typeText.Substring($start, $i - $start + 1)
-                }
+        # 注意：这里不能用 switch + continue —— PowerShell 的 continue 只会跳出 switch 本身，
+        # 之后仍会执行循环末尾的 $i++，导致空字符串 "" 之类把闭合引号跳过、状态机错位。
+        # 改用 if / elseif，continue 才能真正回到 while 头部。
+        if ($state -eq 'normal') {
+            if ($ch -eq '/' -and $next -eq '/') { $state = 'lineComment'; $i += 2; continue }
+            if ($ch -eq '/' -and $next -eq '*') { $state = 'blockComment'; $i += 2; continue }
+            if ($ch -eq '@' -and $next -eq '"') { $state = 'verbatimString'; $i += 2; continue }
+            if ($ch -eq '"') { $state = 'string'; $i++; continue }
+            if ($ch -eq "'") { $state = 'char'; $i++; continue }
+            if ($ch -eq '{') { $depth++; $seenOpen = $true }
+            elseif ($ch -eq '}') {
+                $depth--
+                if ($seenOpen -and $depth -le 0) { return $typeText.Substring($start, $i - $start + 1) }
             }
-            'lineComment' {
-                if ($ch -eq "`n") { $state = 'normal' }
+            elseif ($ch -eq ';' -and -not $seenOpen) {
+                # 表达式体成员（=> ...;）无花括号
+                return $typeText.Substring($start, $i - $start + 1)
             }
-            'blockComment' {
-                if ($ch -eq '*' -and $next -eq '/') { $state = 'normal'; $i += 2; continue }
-            }
-            'string' {
-                if ($ch -eq '\') { $i += 2; continue }
-                if ($ch -eq '"') { $state = 'normal' }
-            }
-            'verbatimString' {
-                if ($ch -eq '"' -and $next -eq '"') { $i += 2; continue }
-                if ($ch -eq '"') { $state = 'normal' }
-            }
-            'char' {
-                if ($ch -eq '\') { $i += 2; continue }
-                if ($ch -eq "'") { $state = 'normal' }
-            }
+        }
+        elseif ($state -eq 'lineComment') {
+            if ($ch -eq "`n") { $state = 'normal' }
+        }
+        elseif ($state -eq 'blockComment') {
+            if ($ch -eq '*' -and $next -eq '/') { $state = 'normal'; $i += 2; continue }
+        }
+        elseif ($state -eq 'string') {
+            if ($ch -eq '\') { $i += 2; continue }
+            if ($ch -eq '"') { $state = 'normal' }
+        }
+        elseif ($state -eq 'verbatimString') {
+            if ($ch -eq '"' -and $next -eq '"') { $i += 2; continue }
+            if ($ch -eq '"') { $state = 'normal' }
+        }
+        elseif ($state -eq 'char') {
+            if ($ch -eq '\') { $i += 2; continue }
+            if ($ch -eq "'") { $state = 'normal' }
         }
         $i++
     }

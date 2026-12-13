@@ -4,14 +4,14 @@
   "gameFileVersion": "0.0.0.0",
   "assemblySha256": "35475698c4f8212fb67e2345f1c4427c3e6953be0ab3d049cd5af61fca6df67c",
   "ilspycmdVersion": "ilspycmd: 10.1.1.8388",
-  "updatedAt": "2026-12-12",
+  "updatedAt": "2026-12-13",
   "targets": [
     {
       "type": "BuildTool_BlueprintPaste",
       "member": "ComputeReform",
       "kind": "method",
       "modFile": "Placement/FoundationPaver.cs",
-      "note": "护盾底座 landPoints 包围盒采样（决定铺哪些地基格）",
+      "note": "原生委托：护盾底座 landPoints 包围盒采样（决定铺哪些地基格）",
       "sha256": "df7ec9aa916c45af5de8bf501dcd54b06eba5cd1363df9f112125dcbbe348bdc",
       "lineCount": 62
     },
@@ -20,36 +20,27 @@
       "member": "AddReformGridId",
       "kind": "method",
       "modFile": "Placement/FoundationPaver.cs",
-      "note": "方向 → 地形格 ID 与奇偶棋盘格补偿算法",
+      "note": "原生委托：方向 → 地形格 ID 与奇偶棋盘格补偿（landPoints 缺失时的五点兜底）",
       "sha256": "0ed22d194fe5032bab349369e404b544dcffb01ef9acecd12fc8bdf480c273ba",
       "lineCount": 48
     },
     {
       "type": "BuildTool_BlueprintPaste",
-      "member": "GetLatAndLngRadByGridId",
+      "member": "DetermineReforms",
       "kind": "method",
       "modFile": "Placement/FoundationPaver.cs",
-      "note": "地形格 ID → 经纬度弧度（平整半径定位基准）",
-      "sha256": "f25358431ba8dcadc9b632f902994dd3d9e641ed92808f3e2ddc42b4ddab1022",
-      "lineCount": 9
+      "note": "原生委托核心：BuildingNeedReform 分支的地基/沙土判定与执行；需监控是否开始读取 blueprint 字段或改签名",
+      "sha256": "a3f8a9c4c004a77e8d76988e98b2bdb59aa6fe16dba54633881f0325f8e53e7e",
+      "lineCount": 699
     },
     {
       "type": "BuildTool_BlueprintPaste",
-      "member": "TryComputeFlattenTerrainReform",
+      "member": "ClearReformData",
       "kind": "method",
       "modFile": "Placement/FoundationPaver.cs",
-      "note": "0.45m 洼地阈值、平整半径系数、沙土点数公式",
-      "sha256": "37099886bb105f1192a2afc16a880fef9878227cee997a49b32354cd9e4a6e0b",
-      "lineCount": 126
-    },
-    {
-      "type": "BuildTool_BlueprintPaste",
-      "member": "CalculateReformData",
-      "kind": "method",
-      "modFile": "Placement/FoundationPaver.cs",
-      "note": "增产剂 incTableMilli 沙土折算与地基/沙土总需求",
-      "sha256": "9c3edb5840cd52a6cc08163390b20d8611ff58f05e1a2e8535a1197a620d7f35",
-      "lineCount": 322
+      "note": "原生委托：借用蓝图粘贴工具后清理临时地基数据（finally 现场还原）",
+      "sha256": "e558a81cdf4f7d1dc7d0e168b0d7c436636d03639527957191a2c62b4c0ef620",
+      "lineCount": 15
     },
     {
       "type": "PlanetATField",
