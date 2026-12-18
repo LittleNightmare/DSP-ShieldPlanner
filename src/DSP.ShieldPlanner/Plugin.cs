@@ -702,6 +702,15 @@ public class Plugin : BaseUnityPlugin
                         return;
                     }
 
+                    if (snap != null)
+                    {
+                        int postPatched = ShieldPlannerRunner.VerifyAndPatchResolvedPositions(
+                            factory, planet, snap, outcome, resolved,
+                            snap.DarkFogMode, snap.DarkFogAggroMarginM, avoidVege, vegeNoCollider);
+                        if (postPatched > 0)
+                            outcome.AddedCount += postPatched;
+                    }
+
                     // 阶段 2：委托游戏原生流程自动铺地基（仅开启时）
                     bool autoFoundation = PluginConfig.AutoFoundation.Value;
                     var player = GameMain.mainPlayer;

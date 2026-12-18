@@ -320,9 +320,6 @@ public static class ShieldPlannerRunner
         ct.ThrowIfCancellationRequested();
         var resultA = SphereCoverSolver.Solve(candidates, samples, snap.Alpha,
             snap.FullShield ? "20" : "7", 8.0, snap.InitialShields, ct);
-        var comboA = new List<SVec3>(resultA.ChosenDirs);
-        comboA.AddRange(snap.InitialShields);
-        double verifyA = SphereCoverSolver.Verify(comboA.ToArray(), snap.Alpha, 41000, ct);
 
         // 转换到 Game Y-up 坐标，执行精确 ComputeShader（fieldGenerateShader）补洞与冗余剪枝
         ct.ThrowIfCancellationRequested();
@@ -443,6 +440,20 @@ public static class ShieldPlannerRunner
         return resolved;
     }
 
+    private const float PlacementMinGapM = 2.6f;
+
+    /// <summary>检查某落点是否满足与同批已选点的最小间距以及工厂/黑雾/植被避让规则。</summary>
+    private static bool IsPositionClearForBatch(PlanetFactory factory, Vector3 p, List<Vector3> taken,
+        DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
+        bool avoidPlantedVege, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions)
+    {
+        float gapSq = PlacementMinGapM * PlacementMinGapM;
+        for (int t = 0; t < taken.Count; t++)
+            if ((taken[t] - p).sqrMagnitude < gapSq) return false;
+        return PrebuildPlacer.IsClearForShield(factory, p, PlacementMinGapM, darkFogMode, darkFogAggroMarginM,
+            avoidPlantedVege, plantedVegeNoColliderPositions);
+    }
+
     /// <summary>单点解析：原点不可用则按角距递增的 12 方位环搜索，并避开同批已选落点。</summary>
     private static bool TryResolvePosition(PlanetFactory factory, PlanetData planet, Vector3 snap,
         List<Vector3> taken, DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
@@ -450,18 +461,9 @@ public static class ShieldPlannerRunner
         out Vector3 chosen)
     {
         chosen = snap;
-        const float MinGapM = 2.6f;
-        float gapSq = MinGapM * MinGapM;
-
-        bool Free(Vector3 p)
-        {
-            for (int t = 0; t < taken.Count; t++)
-                if ((taken[t] - p).sqrMagnitude < gapSq) return false;
-            return PrebuildPlacer.IsClearForShield(factory, p, MinGapM, darkFogMode, darkFogAggroMarginM,
-                avoidPlantedVege, plantedVegeNoColliderPositions);
-        }
-
-        if (Free(snap)) return true;
+        if (IsPositionClearForBatch(factory, snap, taken, darkFogMode, darkFogAggroMarginM,
+                avoidPlantedVege, plantedVegeNoColliderPositions))
+            return true;
 
         var dir = snap.normalized;
         var sdir = new SVec3(dir.x, dir.y, dir.z);
@@ -473,12 +475,157 @@ public static class ShieldPlannerRunner
                 double lonOff = 360.0 * k / 12.0;
                 var cand = SphereMath.LatLonDir(stepDeg, lonOff, sdir);
                 var gridPos = GridSnapper.SnapFromDir(planet, new Vector3(cand.X, cand.Y, cand.Z));
-                if (!Free(gridPos)) continue;
+                if (!IsPositionClearForBatch(factory, gridPos, taken, darkFogMode, darkFogAggroMarginM,
+                        avoidPlantedVege, plantedVegeNoColliderPositions)) continue;
                 chosen = gridPos;
                 return true;
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// 格点吸附与碰撞避让后，用真实最终落点在 4 组真实全局建造序（正序、倒序、两组固定种子洗牌）上
+    /// 重新跑精确 Shader 仿真（避免逐顶点最坏序在干净 20 盾上产生不可能的假欠覆盖导致暴增塔数）。
+    /// 若最差全局序仍低于阈值（满盾 >= 99.995% 即游戏显示 100.00%，防降落 100%），
+    /// 则绕最大缺口按实际可落格点就近补洞（候选置于 index 0 评估以避免末尾 smax 偏置）。
+    /// </summary>
+    public static int VerifyAndPatchResolvedPositions(PlanetFactory factory, PlanetData planet,
+        PlanSnapshot snap, PlanOutcome outcome, List<Vector3> resolved,
+        DarkFogAvoidMode darkFogMode, float darkFogAggroMarginM,
+        bool avoidPlantedVege, IReadOnlyList<UnityEngine.Vector3>? plantedVegeNoColliderPositions,
+        int maxPostPatch = 6)
+    {
+        var meshGame = snap.MeshVerts.Length > 0
+            ? new SVec3[snap.MeshVerts.Length]
+            : SphereMath.FibSphere(2617);
+        if (snap.MeshVerts.Length > 0)
+        {
+            for (int i = 0; i < snap.MeshVerts.Length; i++)
+                meshGame[i] = SolverToGameSv(snap.MeshVerts[i]);
+        }
+        var initGame = new SVec3[snap.InitialShields.Length];
+        for (int i = 0; i < snap.InitialShields.Length; i++)
+            initGame[i] = SolverToGameSv(snap.InitialShields[i]);
+
+        SVec3[] BuildAllGameDirs()
+        {
+            var all = new SVec3[initGame.Length + resolved.Count];
+            for (int i = 0; i < initGame.Length; i++) all[i] = initGame[i];
+            for (int i = 0; i < resolved.Count; i++)
+            {
+                var n = resolved[i].normalized;
+                all[initGame.Length + i] = new SVec3(n.x, n.y, n.z);
+            }
+            return all;
+        }
+
+        SimReport EvaluateMultiOrder(SVec3[] dirs, SVec3[] verts)
+            => ATFieldSim.EvaluateMultiOrder(dirs, verts, snap.FullShield, snap.PlanetRadius, snap.FieldK);
+
+        bool IsTargetReached(SimReport r)
+            => snap.FullShield ? (r.FillRatio >= ATFieldSim.MultiOrderFullTargetRatio) : (r.DefSum >= r.MaxSum);
+
+        var rep = EvaluateMultiOrder(BuildAllGameDirs(), meshGame);
+        outcome.ExactFillRatio = rep.FillRatio;
+        outcome.ExactDefenceRatio = rep.DefenceRatio;
+
+        if (IsTargetReached(rep)) return 0;
+
+        string modeName = snap.FullShield ? "满盾" : "防降落";
+        double ratio = snap.FullShield ? rep.FillRatio : rep.DefenceRatio;
+        int initDefCount = snap.FullShield ? rep.DeficientFillIndices.Count : rep.DeficientDefIndices.Count;
+        Plugin.Log.LogInfo($"[ShieldPlanner] 格点吸附/多建造序复核后{modeName}完整度 {ratio * 100:F2}%" +
+                           $"（欠覆盖 {initDefCount}/{meshGame.Length} 顶点），按实际可落格点补洞…");
+
+        double[] searchRingsDeg = { 0.0, 2.5, 5.0, 8.5, 12.5, 17.5, 23.0, 29.0 };
+        const int MaxPatchCands = 32;
+        int patched = 0;
+
+        for (int step = 0; step < maxPostPatch; step++)
+        {
+            var deficient = snap.FullShield ? rep.DeficientFillIndices : rep.DeficientDefIndices;
+            int worstIdx = snap.FullShield ? rep.WorstFillIdx : rep.WorstDefIdx;
+            if (worstIdx < 0 || deficient.Count == 0) break;
+
+            var worstVert = meshGame[worstIdx];
+            var cands = new List<Vector3>(MaxPatchCands);
+            for (int ri = 0; ri < searchRingsDeg.Length && cands.Count < MaxPatchCands; ri++)
+            {
+                double ringDeg = searchRingsDeg[ri];
+                int azCount = ringDeg <= 0.0 ? 1 : 12;
+                for (int k = 0; k < azCount && cands.Count < MaxPatchCands; k++)
+                {
+                    SVec3 dir = ringDeg <= 0.0
+                        ? worstVert
+                        : SphereMath.LatLonDir(ringDeg, 360.0 * k / azCount, worstVert);
+                    var gridPos = GridSnapper.SnapFromDir(planet, new Vector3(dir.X, dir.Y, dir.Z));
+
+                    bool dup = false;
+                    for (int di = 0; di < cands.Count; di++)
+                    {
+                        if ((cands[di] - gridPos).sqrMagnitude < 0.01f) { dup = true; break; }
+                    }
+                    if (dup) continue;
+
+                    if (!IsPositionClearForBatch(factory, gridPos, resolved, darkFogMode, darkFogAggroMarginM,
+                            avoidPlantedVege, plantedVegeNoColliderPositions)) continue;
+                    cands.Add(gridPos);
+                }
+            }
+            if (cands.Count == 0) break;
+
+            var defVerts = new SVec3[deficient.Count];
+            for (int i = 0; i < deficient.Count; i++) defVerts[i] = meshGame[deficient[i]];
+
+            var baseAll = BuildAllGameDirs();
+            var baseRep = ATFieldSim.Evaluate(baseAll, defVerts, snap.PlanetRadius, snap.FieldK);
+            long baseSubSum = snap.FullShield ? baseRep.FillSum : baseRep.DefSum;
+            float baseWorst = snap.FullShield ? baseRep.WorstFillVal : baseRep.WorstDefVal;
+
+            // 将候选塔置于 index 0（[cPos, ...baseAll]），避免因放在末尾被顺序 smax 人为抬高分数
+            var trialAll = new SVec3[baseAll.Length + 1];
+            System.Array.Copy(baseAll, 0, trialAll, 1, baseAll.Length);
+
+            int bestIdx = -1;
+            long bestSubSum = baseSubSum;
+            float bestWorst = baseWorst;
+            for (int ci = 0; ci < cands.Count; ci++)
+            {
+                var n = cands[ci].normalized;
+                trialAll[0] = new SVec3(n.x, n.y, n.z);
+                var tRep = ATFieldSim.Evaluate(trialAll, defVerts, snap.PlanetRadius, snap.FieldK);
+                long subSum = snap.FullShield ? tRep.FillSum : tRep.DefSum;
+                float worstVal = snap.FullShield ? tRep.WorstFillVal : tRep.WorstDefVal;
+                if (subSum > bestSubSum || (subSum == bestSubSum && worstVal > bestWorst + 1e-4f))
+                {
+                    bestSubSum = subSum;
+                    bestWorst = worstVal;
+                    bestIdx = ci;
+                }
+            }
+
+            if (bestIdx < 0 || (bestSubSum <= baseSubSum && bestWorst <= baseWorst + 1e-4f))
+                break;
+
+            var picked = cands[bestIdx];
+            resolved.Add(picked);
+            outcome.Dirs.Add(GameToSolver(picked.normalized));
+            patched++;
+
+            rep = EvaluateMultiOrder(BuildAllGameDirs(), meshGame);
+            outcome.ExactFillRatio = rep.FillRatio;
+            outcome.ExactDefenceRatio = rep.DefenceRatio;
+            if (IsTargetReached(rep))
+                break;
+        }
+
+        if (patched > 0)
+        {
+            Plugin.Log.LogInfo($"[ShieldPlanner] 落点补洞完成：+{patched} 盾（共 {resolved.Count} 盾），" +
+                               $"实际落点多建造序最差 Shader 满盾 {rep.FillRatio * 100:F2}% / 防降落 {rep.DefenceRatio * 100:F2}%");
+        }
+        return patched;
     }
 
     /// <summary>
