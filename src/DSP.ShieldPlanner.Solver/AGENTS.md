@@ -11,13 +11,15 @@ headless-testable, and free of Unity, game, BepInEx, and third-party dependencie
 
 | Concern | Location | Notes |
 |---|---|---|
-| Solve pipeline | `SphereCoverSolver.Solve` | Seed, repair, relax, greedy, delete-test |
-| Candidate filtering | `SphereCoverSolver.BuildCandidates` | Uses blocked-point buckets |
-| Independent coverage check | `SphereCoverSolver.Verify` | Safety check on a separate sample grid |
+| Solve pipeline | `SphereCoverSolver.Solve` | SO(2) align, CELF greedy, local search, delete-test, fine-patch; keeps `SolveBruteForce` baseline |
+| Coverage tracking | `SampleCoverTracker.cs` | Two-level CSR tracker + `CandidateHeap` for incremental gain & upper bounds |
+| Candidate filtering | `SphereCoverSolver.BuildCandidates` | Equal-arc grid + adaptive buckets; keeps `BuildCandidatesBruteForce` baseline |
+| Independent coverage check | `SphereCoverSolver.Verify` | Streaming Fibonacci check; keeps `VerifyBruteForce` baseline |
+| Shader simulation & refinement | `ATFieldSim.cs` | Exact sequential `smax` pruning, prefix checkpointing, multi-order check; keeps `*BruteForce` baselines |
 | Vector and spherical math | `SphereMath.cs` | Custom `SVec3`; radians internally |
 | Known layouts | `Seeds.Seven/Eight/Twenty` | Calibrated starting configurations |
-| Spatial acceleration | `SphereBucketIndex` | 3D unit-sphere bins and range queries |
-| Regression scenarios | `tests/SolverTest/Program.cs` | Primary behavior contract |
+| Spatial acceleration | `SphereBucketIndex` | CSR 3D unit-sphere bins + AABB culling; keeps `*BruteForce` baselines |
+| Regression scenarios | `tests/SolverTest/Program.cs` | Primary behavior contract (scenarios 1–20) |
 
 ## CONVENTIONS
 
@@ -42,5 +44,7 @@ headless-testable, and free of Unity, game, BepInEx, and third-party dependencie
 dotnet run --project tests/SolverTest -c Release
 ```
 
-All 12 scenarios must print PASS and return exit code 0. Use
-`SOLVER_DEBUG=1` only for the separate bucket-index diagnostic path.
+All 20 scenarios must print PASS and return exit code 0 (including Scenario 20
+optimized-vs-brute-force parity). Use `SOLVER_DEBUG=1` for the full
+bucket-index vs brute-force check, and `SOLVER_BENCH=1` for the
+optimized-vs-brute-force benchmark.

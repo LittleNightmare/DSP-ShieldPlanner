@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.1
+- 求解器核心性能与算法升级：`SphereBucketIndex` 重构为 CSR 连续存储 3D 空间分桶，新增 `SampleCoverTracker` 增量覆盖追踪器消除数百 MB 位掩码矩阵峰值；适配 CELF 惰性贪心 + 空间分支定界 + 尾部反向计数、SO(2) 经度相位对称对齐、Mustafa–Ray 2→1 与 Shaw Drop-1 LNS 局部搜索、Bădoiu–Clarkson 极小包围圆心居中，并永久保留 `SphereBucketIndex` / `SphereCoverSolver` / `ATFieldSim` 完整 `*BruteForce` 暴力对照基准与场景 20 端到端验证。
+- `ATFieldSim` 精确 ComputeShader 仿真加速（预计算 5 点切平面、免开方精确截断与饱和早退、前缀检查点剪枝、Shader 级 LNS）；新增 4 组真实全局建造序复核（`EvaluateMultiOrder`）与代拍落点后置复核补洞（`VerifyAndPatchResolvedPositions`），解决游戏顺序 `smax` 非结合导致的无人机建造序敏感掉覆盖问题，空白球稳保 20 盾、建筑密集星球建成充能后稳定满盾 100.00%。
+- 满盾模式（`seed="20"`、`α≥35°`）几何压缩新增软下限保护（保留健康 ~19–20 盾骨架），避免硬压到 14–15 盾后再触发大量 Shader 补洞。
+- 更新 Mod 图标（`icon.png`）。
+
 ## 0.9.0
 - 新增「代拍自动铺地基」功能（面板默认开启）：直接委托游戏原生 `BuildTool_BlueprintPaste.ComputeReform` + `DetermineReforms()`（`BuildingNeedReform` 分支），仅对水面/低洼格铺地基并按游戏原生规则消耗**背包**地基与沙土（含增产剂折算、沙盒免地基与无限沙土开关、当前地基笔刷样式、高度图/网格/植被/熔岩星地热/矿脉刷新）；陆地平面与已铺区域零消耗。
 - 材料不足时弹一次确认框（显示当前背包地基与沙土数）：取消 / `Esc` 零修改，确认则不铺地基直接放置护盾预建造；正处蓝图粘贴模式时自动跳过以免打断玩家操作，且不影响已复制的蓝图。
