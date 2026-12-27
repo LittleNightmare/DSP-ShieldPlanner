@@ -487,6 +487,24 @@ public class Plugin : BaseUnityPlugin
         return true;
     }
 
+    // Nebula 是可选模组。通过它公开的会话属性区分已安装和正在联机，
+    // 避免单机新增硬依赖。若联机组件加载不完整，宁可只预览，也不写本地工厂。
+    internal static bool RequiresBlueprintPreview()
+    {
+        var plugins = BepInEx.Bootstrap.Chainloader.PluginInfos;
+        if (!plugins.ContainsKey("dsp.nebula-multiplayer")) return false;
+        try
+        {
+            return !plugins.TryGetValue("dsp.nebula-multiplayer-api", out var api)
+                || api.Instance?.GetType().GetProperty("IsMultiplayerActive")?.GetValue(null) is not false;
+        }
+        catch (Exception e)
+        {
+            Log.LogWarning($"[ShieldPlanner] 无法读取 Nebula 会话，仅使用蓝图预览：{e.Message}");
+            return true;
+        }
+    }
+
     /// <summary>触发一次求解（面板按钮或可选热键共用）。边界防护统一在此。</summary>
     internal static void TryTrigger(bool place, bool asBlueprint)
     {
@@ -533,6 +551,11 @@ public class Plugin : BaseUnityPlugin
             Log.LogWarning("[ShieldPlanner] 当前星球工厂尚未加载完成");
             ShieldPlannerUI.ShowBanner("ShieldPlanner：当前星球工厂尚未加载完成", 5f);
             return;
+        }
+        if (place && RequiresBlueprintPreview())
+        {
+            place = false;
+            asBlueprint = true;
         }
         Log.LogInfo($"[ShieldPlanner] {(place ? "代拍" : asBlueprint ? "蓝图" : "计划")}：" +
                     $"{(place ? "计算并放置" : asBlueprint ? "计算并生成粘贴蓝图" : "计算计划")}…");
@@ -637,7 +660,8 @@ public class Plugin : BaseUnityPlugin
                 return;
             }
 
-            if (asBlueprint)
+            // 求解异步完成。若期间已进入联机，不能再走直接写预建或自动铺地基的路径。
+            if (asBlueprint || (place && RequiresBlueprintPreview()))
             {
                 RecordLastSolve(planet, "蓝图", snap, outcome);
                 // 边界：玩家正处建造/粘贴模式 → 不强制插入，退出后自动打开
@@ -880,6 +904,11 @@ public class Plugin : BaseUnityPlugin
         {
             if (!_awaitingFoundationConfirm) return;
             FinishConfirm();
+            if (RequiresBlueprintPreview())
+            {
+                ShieldPlannerUI.SetStatus("已进入联机，请重新生成蓝图预览");
+                return;
+            }
             if (!IsInPlayableGame() || GameMain.localPlanet != planet || planet.factory == null ||
                 GameMain.mainPlayer == null || !GameMain.mainPlayer.isAlive)
             {
@@ -929,6 +958,9 @@ public class Plugin : BaseUnityPlugin
     {
         var player = GameMain.mainPlayer;
         if (player == null || player.controller == null) return;
+        // 已有盾已参与求解。全球蓝图随光标旋转，联机时不能再将这些参考点作为新建筑提交。
+        bool online = RequiresBlueprintPreview();
+        if (online) existing = null;
         var bp = BlueprintBuilder.Build(planet, dirs, existing);
         if (bp == null)
         {
@@ -941,6 +973,12 @@ public class Plugin : BaseUnityPlugin
             Log.LogWarning("[ShieldPlanner] 未能进入蓝图粘贴模式（可能尚未解锁蓝图科技）");
             ShieldPlannerUI.SetStatus("状态：未能进入蓝图粘贴模式（请确认已解锁蓝图科技，或改用「代拍」）");
             ShieldPlannerUI.ShowBanner("无法打开蓝图粘贴（请确认已解锁蓝图科技，或改用「代拍」）", 6f);
+            return;
+        }
+        if (online)
+        {
+            ShieldPlannerUI.SetStatus($"联机蓝图预览：新增 {dirs.Count} 盾，请核对落点后确认，Esc 取消");
+            ShieldPlannerUI.ShowBanner("联机仅预览新增盾：光标靠近赤道，保持 0° 旋转。确认后由游戏建造，Esc 取消", 8f, BannerTag.BlueprintPaste);
             return;
         }
         int nRef = existing?.Count ?? 0;
