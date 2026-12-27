@@ -171,6 +171,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     private const float SliderWidth = 280f;
 
     private Text _statusText = null!;
+    private Text _footer = null!;
     private Text _modeHint = null!;
     private Text _darkFogHint = null!;
     private UIButton _planBtn = null!, _placeBtn = null!, _blueprintBtn = null!;
@@ -288,6 +289,7 @@ public class ShieldPlannerWindow : ManualBehaviour
     {
         base._OnOpen();
         ApplyWindowRect();
+        RefreshPlacementMode();
         UpdateModeHint();
         UpdateAlphaDisplay();
         UpdateDarkFogUI();
@@ -373,7 +375,7 @@ public class ShieldPlannerWindow : ManualBehaviour
         _planBtn = UIUtil.AddButton(PadX, 582f, 180f, root, "计划", 17, () => Plugin.TryTrigger(false, false), 34f,
             "仅计算计划", "只计算推荐护盾数量与坐标并写入日志，不在星球放置任何建筑。");
         _placeBtn = UIUtil.AddButton(220f, 582f, 180f, root, "代拍", 17, () => Plugin.TryTrigger(true, false), 34f,
-            "计算并代拍（推荐补洞）", "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。开启「自动铺地基」时，水面/低地护盾会走游戏原生蓝图规则消耗背包地基与沙土自动补平（不足时弹窗确认；正处蓝图粘贴模式时跳过）。");
+            PlaceTitle, PlaceTip);
         _blueprintBtn = UIUtil.AddButton(412f, 582f, 180f, root, "蓝图", 17, () => Plugin.TryTrigger(false, true), 34f,
             "生成全球粘贴蓝图（仅全新铺设）", "打开游戏蓝图粘贴预览：请将光标放在赤道附近并保持 0° 旋转（勿按 R）。");
 
@@ -389,13 +391,28 @@ public class ShieldPlannerWindow : ManualBehaviour
             "仅写入磁盘，不修改系统剪贴板。将 report.md 与压缩禁点快照 snapshot.json.gz 打包为单个 .zip，可直接拖拽上传 Issue 或供离线复跑。需先勾选「调试记录」。");
 
         // —— 底部说明（限定在 ContentWidth 内自动换行）——
-        var footer = UIUtil.AddText(PadX, 664f, root,
-            "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。",
+        _footer = UIUtil.AddText(PadX, 664f, root, SoloFooter,
             13, ContentWidth, 44f, TextAnchor.UpperLeft);
-        footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
+        _footer.color = new Color(0.7f, 0.72f, 0.76f, 0.75f);
 
         LoadFromConfig();
         RefreshState();
+    }
+
+    private const string SoloFooter = "补洞请用「代拍」（蓝图仅适合空星赤道 0° 旋转）。悬停按钮可看详细提示；勾选「调试记录」可在求解时采集轨迹并解锁摘要/完整包导出。";
+    private const string PlaceTitle = "计算并代拍（推荐补洞）";
+    private const string PlaceTip = "按绝对坐标将护盾加入无人机预建造队列，已有护盾会自动避让计入。开启「自动铺地基」时，水面/低地护盾会走游戏原生蓝图规则消耗背包地基与沙土自动补平（不足时弹窗确认；正处蓝图粘贴模式时跳过）。";
+
+    private void RefreshPlacementMode()
+    {
+        bool online = Plugin.RequiresBlueprintPreview();
+        _footer.text = online ? "联机时只预览新增护盾。蓝图跟随光标，请在赤道附近保持 0° 旋转，核对落点后确认。按 Esc 取消。" : SoloFooter;
+        _autoFoundationCb.SetEnable(!online);
+        _autoFoundationCb.Checked = !online && PluginConfig.AutoFoundation.Value;
+        _autoFoundationCb.SetLabelText(online ? "联机时请在蓝图预览中手动确认铺地基" : "代拍自动铺地基（耗背包地基与沙土，随当前样式，平面不耗）");
+        _placeBtn.GetComponentInChildren<Text>().text = online ? "联机预览" : "代拍";
+        _placeBtn.tips.tipTitle = online ? "计算并预览新增护盾" : PlaceTitle;
+        _placeBtn.tips.tipText = online ? "联机时通过原生蓝图建造。蓝图跟随光标，请核对位置后再确认，按 Esc 可取消。" : PlaceTip;
     }
 
     /// <summary>先赋值初始控件状态，再挂改动监听器，避免初始化写回冗余配置。</summary>
