@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 
 using DSP.ShieldPlanner.Solver;
+using DSP.ShieldPlanner.Placement;
 
 // C# 求解器验证用例（对应 Python 原型的三个场景）
 class Program
@@ -157,6 +158,30 @@ class Program
             Check("映射自洽", maxErrLat < 0.3 && maxErrLon < 0.3, $"lat={maxErrLat:F3} lon={maxErrLon:F3}");
         }
         Mark("场景12 映射自洽");
+
+        // 场景 12b：游戏 0.10.35.29659 对标准星球逐行查询 GetLongitudeSegmentCount。
+        // 一周 1000 格，包含两极。这里用实测边界，不从被测坐标反推输入。
+        {
+            int[] first = { -250,-245,-240,-235,-230,-220,-210,-195,-180,-155,-130,-80,
+                81,131,156,181,196,211,221,231,236,241,246 };
+            int[] segments = { 4,8,16,20,32,40,60,80,100,120,160,200,160,120,100,80,60,40,32,20,16,8,4 };
+            int Band(int row) => Array.FindLastIndex(first, start => start <= row);
+            var grid = new BlueprintGrid(row => segments[Band(row)]);
+            bool ok = grid.Equator == 11 && grid.Longitudes.Count == first.Length;
+            for (int row = -250; row <= 250; ++row)
+            {
+                int expected = Band(row);
+                double lon = (row % 7) * Math.PI / 3.5;
+                var (index, x, y) = grid.Project(row, row * Math.PI / 500, lon);
+                int offset = 0;
+                for (int i = index; i != grid.Equator; i = grid.Parent(i))
+                    offset += grid.FirstRow[i] - grid.FirstRow[grid.Parent(i)];
+                ok &= index == expected && Math.Abs(offset + y - 80 - row) < 1e-6
+                    && Math.Abs(Math.IEEERemainder(x / (5 * segments[expected]) - lon / (2 * Math.PI), 1)) < 1e-6;
+            }
+            Check("全球蓝图分带", ok && grid.Parent(grid.Equator) == -1 && grid.FirstRow[23] == 251,
+                $"纬带={grid.Longitudes.Count}，逐行验证两极、回归线与经度环绕");
+        }
 
         // 场景 13：用户实测 OOM 复现——α=52°（防降落）+ 低膨胀（禁点几乎不剔除）+ 0.5° 网格
         // → 候选约 26 万（原 bool[][]+List<int>[] 峰值 ~10GB，游戏进程 Out of memory）。
